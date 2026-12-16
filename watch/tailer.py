@@ -9,6 +9,7 @@ Responsibilities (FR-01, FR-02, FR-13, NFR-01, NFR-02):
 - Thread-safe ingestion statistics and active watcher registry.
 """
 
+import hashlib
 import io
 import os
 import queue
@@ -18,6 +19,31 @@ import zipfile
 from typing import Dict, Any, Union, Optional
 
 from parse import parser
+
+if os.name == "nt":
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    _GENERIC_READ = 0x80000000
+    _FILE_SHARE_READ = 0x00000001
+    _FILE_SHARE_WRITE = 0x00000002
+    _FILE_SHARE_DELETE = 0x00000004
+    _OPEN_EXISTING = 3
+    _INVALID_HANDLE_VALUE = wintypes.HANDLE(-1).value
+
+    _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _CreateFileW = _kernel32.CreateFileW
+    _CreateFileW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    _CreateFileW.restype = wintypes.HANDLE
 
 # FR-02, NFR-01: Shared bounded queue (maxsize=10,000 records)
 QUEUE_MAXSIZE = 10000
@@ -162,190 +188,238 @@ def _get_file_id(path: str):
         return None
 
 
-def worker_thread(source_name: str, file_path: str, stop_event: threading.Event):
-    """Tail a file without holding a persistent Windows handle.
+def _open_binary_shared(path: str):
+    """Open `path` in binary read mode with Windows delete/write/read sharing flags."""
+    if os.name == "nt":
+        handle = _CreateFileW(
+            path,
+            _GENERIC_READ,
+            _FILE_SHARE_READ | _FILE_SHARE_WRITE | _FILE_SHARE_DELETE,
+            None,
+            _OPEN_EXISTING,
+            0,
+            None,
+        )
+        if handle == _INVALID_HANDLE_VALUE:
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+        except Exception:
+            _kernel32.CloseHandle(handle)
+            raise
+        return os.fdopen(fd, "rb")
+    return open(path, "rb")
 
-    The watcher tracks the file identity via `_get_file_id` and a byte offset.
-    It opens the file *only* for the short period needed to read any newly
-    appended data, then closes it. This avoids the `GENERIC_READ | DELETE`
-    lock that previously prevented other processes from appending to the log.
+
+def _compute_prefix_digest(bf: Any, length: int) -> Optional[bytes]:
+    """Stream-compute SHA-256 digest of the first `length` bytes from `bf`."""
+    if length == 0:
+        return hashlib.sha256().digest()
+    bf.seek(0)
+    hasher = hashlib.sha256()
+    remaining = length
+    while remaining > 0:
+        chunk = bf.read(min(65536, remaining))
+        if not chunk:
+            return None
+        hasher.update(chunk)
+        remaining -= len(chunk)
+    return hasher.digest()
+
+
+def worker_thread(
+    source_name: str,
+    file_path: str,
+    stop_event: threading.Event,
+    ready_event: Optional[threading.Event] = None,
+):
+    """Tail a file reliably without holding a persistent Windows handle.
+
+    Tracks file identity `(st_dev, st_ino)`, byte offset, buffered incomplete
+    bytes, and a SHA-256 prefix digest to distinguish normal appending and
+    same-prefix atomic replacements (`os.replace`) from truncation or full
+    content replacement. File handles are opened briefly in shared binary mode
+    and closed before pushing records into the bounded queue.
     """
-    # Ensure directory and file exist.
     directory = os.path.dirname(file_path)
     if directory and not os.path.exists(directory):
         os.makedirs(directory, exist_ok=True)
     if not os.path.exists(file_path):
         open(file_path, "a", encoding="utf-8").close()
 
-    # Initial state – start at the end of the existing file.
-    prev_id = _get_file_id(file_path)
-    offset = os.path.getsize(file_path) if os.path.exists(file_path) else 0
-    partial = ""
-
-    # Initialise SHA‑256 digest for processed prefix.
+    # Initial state: position at EOF and hash existing prefix in O(1) memory.
+    prev_id = None
+    offset = 0
+    partial_bytes = b""
+    was_missing = False
     _digest = hashlib.sha256()
     _digest_valid = True
-    if offset > 0:
+
+    try:
+        with _open_binary_shared(file_path) as bf:
+            st = os.fstat(bf.fileno())
+            prev_id = (st.st_dev, st.st_ino)
+            offset = st.st_size
+            if offset > 0:
+                bf.seek(0)
+                remaining = offset
+                while remaining > 0:
+                    chunk = bf.read(min(65536, remaining))
+                    if not chunk:
+                        _digest_valid = False
+                        break
+                    _digest.update(chunk)
+                    remaining -= len(chunk)
+    except OSError:
+        prev_id = _get_file_id(file_path)
         try:
-            with open(file_path, "rb") as bf:
-                data = bf.read(offset)
-                if len(data) < offset:
-                    _digest_valid = False
-                else:
-                    _digest.update(data)
+            offset = os.path.getsize(file_path)
         except OSError:
-            _digest_valid = False
+            offset = 0
+        _digest_valid = offset == 0
 
-    def _open_file():
-        """Open the file with Windows sharing flags (short‑lived)."""
-        if os.name == "nt":
-            import msvcrt
-            import ctypes
-            from ctypes import wintypes
+    if ready_event is not None:
+        ready_event.set()
 
-            GENERIC_READ = 0x80000000
-            DELETE = 0x00010000
-            FILE_SHARE_READ = 0x00000001
-            FILE_SHARE_WRITE = 0x00000002
-            FILE_SHARE_DELETE = 0x00000004
-            OPEN_EXISTING = 3
-
-            kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
-            CreateFileW = kernel32.CreateFileW
-            CreateFileW.argtypes = [
-                wintypes.LPCWSTR,
-                wintypes.DWORD,
-                wintypes.DWORD,
-                wintypes.LPVOID,
-                wintypes.DWORD,
-                wintypes.DWORD,
-                wintypes.HANDLE,
-            ]
-            CreateFileW.restype = wintypes.HANDLE
-
-            handle = CreateFileW(
-                file_path,
-                GENERIC_READ,
-                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                None,
-                OPEN_EXISTING,
-                0,
-                None,
-            )
-            if handle == wintypes.HANDLE(-1).value:
-                raise OSError(ctypes.get_last_error(), f"CreateFileW failed for {file_path}")
-            try:
-                fd = msvcrt.open_osfhandle(handle, os.O_RDONLY)
-            except Exception:
-                ctypes.windll.kernel32.CloseHandle(handle)
-                raise
-            return os.fdopen(fd, "r", encoding="utf-8", errors="replace")
-        else:
-            return open(file_path, "r", encoding="utf-8", errors="replace")
+    READ_BATCH_LIMIT = 256
 
     while not stop_event.is_set():
-        # Detect temporary unavailability.
-        cur_id = _get_file_id(file_path)
-        if cur_id is None:
-            time.sleep(0.1)
-            continue
+        pending_actions = []
+        hit_eof = True
 
-        # ----- Same‑inode truncation detection (every cycle) -----
         try:
-            cur_size = os.path.getsize(file_path)
-        except OSError:
-            cur_size = offset
-        if cur_size < offset:
-            offset = 0
-            partial = ""
-            _digest = hashlib.sha256()
-            _digest_valid = True
-            time.sleep(0.1)
-            continue
+            with _open_binary_shared(file_path) as bf:
+                st = os.fstat(bf.fileno())
+                cur_id = (st.st_dev, st.st_ino)
+                cur_size = st.st_size
 
-        # ----- Replacement detection (inode change) -----
-        if cur_id != prev_id:
-            prev_id = cur_id
-            try:
-                new_size = os.path.getsize(file_path)
-            except OSError:
-                new_size = 0
+                # 1. Truncation detection (file shrank below current offset).
+                if cur_size < offset:
+                    offset = 0
+                    partial_bytes = b""
+                    _digest = hashlib.sha256()
+                    _digest_valid = True
+                    prev_id = cur_id
+                    was_missing = False
 
-            prefix_matches = False
-            if _digest_valid and new_size >= offset:
-                try:
-                    with open(file_path, "rb") as bf:
-                        new_prefix = bf.read(offset)
-                        if len(new_prefix) == offset and hashlib.sha256(new_prefix).digest() == _digest.digest():
+                # 2. Replacement / deletion-recreation detection.
+                elif cur_id != prev_id or was_missing:
+                    prefix_matches = False
+                    if offset == 0:
+                        prefix_matches = True
+                    elif _digest_valid and cur_size >= offset:
+                        new_digest = _compute_prefix_digest(bf, offset)
+                        if new_digest is not None and new_digest == _digest.digest():
                             prefix_matches = True
-                except OSError:
-                    pass
 
-            if not prefix_matches:
-                offset = 0
-                partial = ""
-                _digest = hashlib.sha256()
-                _digest_valid = True
-            else:
-                partial = ""
+                    prev_id = cur_id
+                    was_missing = False
+                    if not prefix_matches:
+                        offset = 0
+                        partial_bytes = b""
+                        _digest = hashlib.sha256()
+                        _digest_valid = True
 
-        # Remember start offset for incremental digest update.
-        cycle_start_offset = offset
+                # 3. Same-inode rewrite detection for smaller offsets (e.g., "w" mode).
+                elif cur_size > offset and offset > 0 and offset <= 65536 and _digest_valid:
+                    new_digest = _compute_prefix_digest(bf, offset)
+                    if new_digest is not None and new_digest != _digest.digest():
+                        offset = 0
+                        partial_bytes = b""
+                        _digest = hashlib.sha256()
+                        _digest_valid = True
 
-        # Open, seek, and read any new data.
-        try:
-            with _open_file() as fh:
-                fh.seek(offset)
-                while not stop_event.is_set():
-                    line, is_oversized = _safe_readline(fh, MAX_RECORD_SIZE)
-                    if not line:
-                        break
-                    if is_oversized:
-                        parser.parse_line(b"OVERSIZED_RECORD: Line exceeds 64KB limit", declared_source=source_name)
-                        partial = ""
-                        offset = fh.tell()
-                        continue
-                    if line.endswith("\n") or line.endswith("\r"):
-                        full_line = partial + line
-                        partial = ""
-                        clean_line = full_line.rstrip("\r\n")
-                        while not stop_event.is_set():
-                            try:
-                                log_queue.put((source_name, clean_line), timeout=0.2)
-                                _increment_processed(1)
-                                break
-                            except queue.Full:
-                                continue
-                    else:
-                        partial += line
-                    offset = fh.tell()
-            # Incremental digest update for bytes read this cycle.
-            if _digest_valid:
-                try:
-                    with open(file_path, "rb") as bf:
-                        bf.seek(cycle_start_offset)
-                        new_bytes = bf.read(offset - cycle_start_offset)
-                        if len(new_bytes) != (offset - cycle_start_offset):
-                            _digest_valid = False
+                # 4. Read newly appended bytes up to batch limit, then release handle.
+                if cur_size > offset:
+                    bf.seek(offset)
+                    sim_partial = partial_bytes
+                    while len(pending_actions) < READ_BATCH_LIMIT and not stop_event.is_set():
+                        raw_line, is_oversized = _safe_readline(bf, MAX_RECORD_SIZE)
+                        if not raw_line:
+                            break
+
+                        if not is_oversized and len(sim_partial) + len(raw_line) > MAX_RECORD_SIZE:
+                            # Combined partial + chunk exceeded 64KB; discard until newline/EOF.
+                            if not raw_line.endswith(b"\n"):
+                                while True:
+                                    discard = bf.readline(8192)
+                                    if not discard or b"\n" in discard or b"\r" in discard:
+                                        break
+                            is_oversized = True
+
+                        end_pos = bf.tell()
+                        if is_oversized:
+                            sim_partial = b""
+                            pending_actions.append(("oversized", b"", end_pos))
+                        elif raw_line.endswith(b"\n"):
+                            full_bytes = sim_partial + raw_line
+                            sim_partial = b""
+                            pending_actions.append(("line", raw_line, end_pos, full_bytes))
                         else:
-                            _digest.update(new_bytes)
-                except OSError:
-                    _digest_valid = False
+                            sim_partial += raw_line
+                            pending_actions.append(("partial", raw_line, end_pos, sim_partial))
+
+                    if len(pending_actions) >= READ_BATCH_LIMIT:
+                        hit_eof = False
+
+        except FileNotFoundError:
+            was_missing = True
+            stop_event.wait(0.1)
+            continue
+        except OSError:
+            # Handles Windows sharing violations (WinError 32), access denied during
+            # atomic replacement (WinError 5), and other transient I/O errors safely.
+            stop_event.wait(0.1)
+            continue
         except Exception as exc:
-            print(f"[worker_thread] Watcher '{source_name}' error on file '{file_path}': {exc}")
-            time.sleep(0.1)
+            print(f"[worker_thread] Watcher '{source_name}' unexpected error on '{file_path}': {exc}")
+            stop_event.wait(0.1)
             continue
 
-        # No new data – pause briefly.
-        time.sleep(0.1)
+        # 5. Deliver queued records with handle closed (prevents locking file during backpressure).
+        for action in pending_actions:
+            if stop_event.is_set():
+                return
+            kind = action[0]
+            if kind == "oversized":
+                _, _, end_pos = action
+                parser.parse_line(b"OVERSIZED_RECORD: Line exceeds 64KB limit", declared_source=source_name)
+                partial_bytes = b""
+                offset = end_pos
+                _digest_valid = False
+            elif kind == "line":
+                _, raw_chunk, end_pos, full_bytes = action
+                clean_line = full_bytes.decode("utf-8", errors="replace").rstrip("\r\n")
+                while not stop_event.is_set():
+                    try:
+                        log_queue.put((source_name, clean_line), timeout=0.2)
+                        _increment_processed(1)
+                        break
+                    except queue.Full:
+                        continue
+                if stop_event.is_set():
+                    return
+                partial_bytes = b""
+                offset = end_pos
+                if _digest_valid:
+                    _digest.update(raw_chunk)
+            elif kind == "partial":
+                _, raw_chunk, end_pos, new_partial = action
+                partial_bytes = new_partial
+                offset = end_pos
+                if _digest_valid:
+                    _digest.update(raw_chunk)
 
+        if hit_eof:
+            stop_event.wait(0.1)
 
 
 def start_watcher(source_name: str, file_path: str) -> threading.Thread:
     """
     Spawn a dedicated daemon thread that continuously tails file_path for source_name.
-    Re-uses existing thread if source_name is already active on the same file.
+    Re-uses existing thread if source_name is already active.
     """
+    ready_event = threading.Event()
     with _watchers_lock:
         if source_name in _active_watchers:
             t, stop_event, existing_path = _active_watchers[source_name]
@@ -356,32 +430,43 @@ def start_watcher(source_name: str, file_path: str) -> threading.Thread:
         stop_event = threading.Event()
         t = threading.Thread(
             target=worker_thread,
-            args=(source_name, file_path, stop_event),
+            args=(source_name, file_path, stop_event, ready_event),
             name=f"tailer-{source_name}",
             daemon=True,
         )
         _active_watchers[source_name] = (t, stop_event, file_path)
         t.start()
-        return t
+
+    ready_event.wait(timeout=2.0)
+    return t
 
 
 def stop_watcher(source_name: str) -> bool:
-    """Stop an active tailer thread gracefully by setting its stop event."""
+    """Stop an active tailer thread gracefully and wait for clean exit."""
+    thread_to_join = None
     with _watchers_lock:
         if source_name in _active_watchers:
             t, stop_event, _ = _active_watchers[source_name]
             stop_event.set()
             del _active_watchers[source_name]
-            return True
-    return False
+            thread_to_join = t
+    if thread_to_join is not None and thread_to_join is not threading.current_thread():
+        thread_to_join.join(timeout=2.0)
+    return thread_to_join is not None
 
 
 def stop_all_watchers():
-    """Stop all running watcher threads."""
+    """Stop all running watcher threads and wait for clean exit."""
+    threads_to_join = []
     with _watchers_lock:
-        for name, (thread, stop_event, _) in list(_active_watchers.items()):
+        for _, (thread, stop_event, _) in list(_active_watchers.items()):
             stop_event.set()
+            threads_to_join.append(thread)
         _active_watchers.clear()
+    current = threading.current_thread()
+    for thread in threads_to_join:
+        if thread is not current:
+            thread.join(timeout=2.0)
 
 
 def ingest_file_stream(source_name: str, file_stream_or_bytes: Union[bytes, io.BytesIO, Any], filename: str = "") -> Dict[str, Any]:

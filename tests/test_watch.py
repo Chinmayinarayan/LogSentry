@@ -207,3 +207,229 @@ def test_large_file_streaming_incremental():
     finally:
         if os.path.exists(path):
             os.remove(path)
+
+
+# ---------------------------------------------------------------------------
+# Comprehensive E1 WATCH Live Tailing Verification (Scenarios A - N)
+# ---------------------------------------------------------------------------
+
+def _collect_queue_items(expected_count: int, timeout: float = 3.0):
+    """Deterministically collect `expected_count` items from `tailer.log_queue`."""
+    items = []
+    deadline = time.monotonic() + timeout
+    while len(items) < expected_count:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        try:
+            items.append(tailer.log_queue.get(timeout=min(0.1, remaining)))
+        except queue.Empty:
+            continue
+    return items
+
+
+def test_live_tail_initial_and_single_and_multi_line_append():
+    """Scenarios A, B, C: Initial EOF positioning, single-line append, and multi-line append."""
+    fd, path = tempfile.mkstemp(suffix=".log")
+    os.close(fd)
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("pre-existing-line-1\npre-existing-line-2\n")
+
+        t = tailer.start_watcher("src_abc", path)
+        assert t.is_alive()
+
+        # Append one complete line (Scenario B)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write("single-line-1\n")
+            f.flush()
+
+        first = _collect_queue_items(1, timeout=2.0)
+        assert first == [("src_abc", "single-line-1")]
+
+        # Append several lines (Scenario C)
+        expected_batch = [f"batch-line-{i}" for i in range(4)]
+        with open(path, "a", encoding="utf-8") as f:
+            for line in expected_batch:
+                f.write(line + "\n")
+            f.flush()
+
+        batch = _collect_queue_items(4, timeout=2.0)
+        assert batch == [("src_abc", line) for line in expected_batch]
+        assert tailer.get_metrics()["events_queued"] == 5
+    finally:
+        tailer.stop_watcher("src_abc")
+        if os.path.exists(path):
+            os.remove(path)
+
+
+def test_live_tail_multi_chunk_and_partial_line_completion():
+    """Scenarios D, E, F: Multi-chunk line assembly and partial final line buffering."""
+    fd, path = tempfile.mkstemp(suffix=".log")
+    os.close(fd)
+    try:
+        tailer.start_watcher("src_chunks", path)
+
+        # Write a complete line followed by an incomplete final line (Scenario E)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write("complete-before-partial\nchunk1-")
+            f.flush()
+
+        items = _collect_queue_items(1, timeout=2.0)
+        assert items == [("src_chunks", "complete-before-partial")]
+
+        # Append two more incomplete chunks (Scenario D)
+        for part in ("chunk2-", "chunk3-"):
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(part)
+                f.flush()
+            time.sleep(0.15)
+            assert tailer.log_queue.empty(), "Incomplete line must stay buffered until newline"
+
+        # Complete the partial line with trailing newline (Scenario F)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write("end\n")
+            f.flush()
+
+        completed = _collect_queue_items(1, timeout=2.0)
+        assert completed == [("src_chunks", "chunk1-chunk2-chunk3-end")]
+    finally:
+        tailer.stop_watcher("src_chunks")
+        if os.path.exists(path):
+            os.remove(path)
+
+
+def test_live_tail_delete_and_recreate():
+    """Scenario I: Handle file deletion and subsequent recreation safely without duplicates."""
+    fd, path = tempfile.mkstemp(suffix=".log")
+    os.close(fd)
+    try:
+        t = tailer.start_watcher("src_del_recreate", path)
+
+        with open(path, "a", encoding="utf-8") as f:
+            f.write("before-delete-1\n")
+            f.flush()
+
+        assert _collect_queue_items(1, timeout=2.0) == [("src_del_recreate", "before-delete-1")]
+
+        # Delete the file and let watcher observe its absence
+        os.unlink(path)
+        time.sleep(0.25)
+        assert t.is_alive(), "Watcher must remain alive when tailed file is deleted"
+
+        # Recreate the file with new records
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("after-recreate-1\nafter-recreate-2\n")
+            f.flush()
+
+        recreated = _collect_queue_items(2, timeout=3.0)
+        assert recreated == [
+            ("src_del_recreate", "after-recreate-1"),
+            ("src_del_recreate", "after-recreate-2"),
+        ]
+    finally:
+        tailer.stop_watcher("src_del_recreate")
+        if os.path.exists(path):
+            os.remove(path)
+
+
+def test_live_tail_survives_temporary_windows_sharing_errors(monkeypatch):
+    """Scenario J: Transient PermissionError / sharing violations must not crash or lose lines."""
+    fd, path = tempfile.mkstemp(suffix=".log")
+    os.close(fd)
+    try:
+        real_open = tailer._open_binary_shared
+        transient_failures = {"remaining": 0}
+        lock_triggered = threading.Event()
+
+        def flaky_open(p):
+            if p == path and transient_failures["remaining"] > 0:
+                transient_failures["remaining"] -= 1
+                lock_triggered.set()
+                raise PermissionError(32, "The process cannot access the file because it is being used by another process")
+            return real_open(p)
+
+        monkeypatch.setattr(tailer, "_open_binary_shared", flaky_open)
+
+        t = tailer.start_watcher("src_sharing", path)
+        assert t.is_alive()
+
+        # Inject 3 consecutive Windows sharing violations, then append lines
+        transient_failures["remaining"] = 3
+        with open(path, "a", encoding="utf-8") as f:
+            f.write("after-lock-1\nafter-lock-2\n")
+            f.flush()
+
+        assert lock_triggered.wait(timeout=2.0), "Transient sharing error should be exercised"
+        assert t.is_alive(), "Watcher must survive transient PermissionError"
+
+        items = _collect_queue_items(2, timeout=3.0)
+        assert items == [
+            ("src_sharing", "after-lock-1"),
+            ("src_sharing", "after-lock-2"),
+        ]
+    finally:
+        tailer.stop_watcher("src_sharing")
+        if os.path.exists(path):
+            os.remove(path)
+
+
+def test_start_watcher_prevents_duplicate_threads_for_same_source():
+    """Scenario L: Starting the same source twice reuses the active thread without duplicates."""
+    fd, path = tempfile.mkstemp(suffix=".log")
+    os.close(fd)
+    try:
+        t1 = tailer.start_watcher("dup_source", path)
+        t2 = tailer.start_watcher("dup_source", path)
+
+        assert t1 is t2
+        assert t1.is_alive()
+        assert tailer.get_metrics()["active_threads"] == 1
+
+        with open(path, "a", encoding="utf-8") as f:
+            f.write("only-once-record\n")
+            f.flush()
+
+        items = _collect_queue_items(1, timeout=2.0)
+        assert items == [("dup_source", "only-once-record")]
+        time.sleep(0.2)
+        assert tailer.log_queue.empty(), "Duplicate thread must not emit duplicate records"
+    finally:
+        tailer.stop_watcher("dup_source")
+        if os.path.exists(path):
+            os.remove(path)
+
+
+def test_live_tail_queue_backpressure_without_losing_records():
+    """Scenario N: Watcher blocks when log_queue (10,000) is full and delivers all records once drained."""
+    fd, path = tempfile.mkstemp(suffix=".log")
+    os.close(fd)
+    try:
+        # Fill shared bounded queue to full capacity (10,000)
+        for i in range(tailer.QUEUE_MAXSIZE):
+            tailer.log_queue.put_nowait(("sentinel", f"s-{i}"))
+        assert tailer.log_queue.full()
+
+        t = tailer.start_watcher("src_bp", path)
+        expected = [f"bp-record-{i}" for i in range(5)]
+        with open(path, "a", encoding="utf-8") as f:
+            for line in expected:
+                f.write(line + "\n")
+            f.flush()
+
+        # Give watcher a moment to read and block on full queue
+        time.sleep(0.25)
+        assert t.is_alive()
+        assert tailer.get_metrics()["events_queued"] == 0
+
+        # Drain sentinel items to relieve backpressure
+        for _ in range(tailer.QUEUE_MAXSIZE):
+            tailer.log_queue.get_nowait()
+
+        delivered = _collect_queue_items(5, timeout=3.0)
+        assert delivered == [("src_bp", line) for line in expected]
+        assert tailer.get_metrics()["events_queued"] == 5
+    finally:
+        tailer.stop_watcher("src_bp")
+        if os.path.exists(path):
+            os.remove(path)
