@@ -645,12 +645,20 @@
       } catch (e) { console.error('Fetch alerts error:', e); }
     }
 
-    async function fetchEvents() {
+    let eventsFetchInFlight = false;
+    let eventsRequestSeq = 0;
+
+    async function fetchEvents(isAutoRefresh = false) {
+      if (isAutoRefresh && eventsFetchInFlight) return;
+      const reqId = ++eventsRequestSeq;
+      eventsFetchInFlight = true;
       try {
         const source = document.getElementById('filterSource').value;
         const level = document.getElementById('filterLevel').value;
         const res = await fetch(`/api/events?limit=50&source=${encodeURIComponent(source)}&level=${encodeURIComponent(level)}`);
+        if (!res.ok) return;
         const data = await res.json();
+        if (reqId !== eventsRequestSeq) return;
         const tbody = document.getElementById('eventsTableBody');
         if (!data.events || data.events.length === 0) {
           tbody.innerHTML = '<tr><td colspan="6" class="py-8 text-center text-slate-500">No classified events found.</td></tr>';
@@ -670,7 +678,13 @@
             <td class="py-2.5 px-4 font-mono text-slate-200 truncate max-w-md">${escapeHtml(e.raw_message)}</td>
           </tr>
         `).join('');
-      } catch (e) { console.error('Fetch events error:', e); }
+      } catch (e) {
+        console.error('Fetch events error:', e);
+      } finally {
+        if (reqId === eventsRequestSeq) {
+          eventsFetchInFlight = false;
+        }
+      }
     }
 
     async function fetchConfig() {
@@ -906,10 +920,20 @@
       fetchEvents();
       fetchConfig();
 
-      setInterval(() => {
-        fetchStats();
-        fetchChart();
-        fetchAlerts();
+      let isPollingDashboard = false;
+      setInterval(async () => {
+        if (isPollingDashboard) return;
+        isPollingDashboard = true;
+        try {
+          await Promise.all([
+            fetchStats(),
+            fetchChart(),
+            fetchAlerts(),
+            fetchEvents(true),
+          ]);
+        } finally {
+          isPollingDashboard = false;
+        }
       }, 3000);
     });
   </script>
