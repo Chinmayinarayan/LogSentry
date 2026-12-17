@@ -37,8 +37,8 @@
         <span id="usernameBadge" class="font-semibold text-indigo-300">Guest (Unauthenticated)</span>
         <span id="roleBadge" class="text-xs px-2 py-0.5 rounded bg-slate-700 text-slate-300">NONE</span>
       </div>
-      <button id="authBtn" onclick="toggleAuthModal()" class="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-medium text-sm transition shadow-md">
-        <i class="fa-solid fa-right-to-bracket mr-1.5"></i> Login
+      <button id="authBtn" onclick="handleLogout()" class="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-medium text-sm transition shadow-md">
+        <i class="fa-solid fa-right-from-bracket mr-1.5"></i> Logout
       </button>
     </div>
   </nav>
@@ -386,39 +386,6 @@
 
   </div>
 
-  <!-- AUTH MODAL -->
-  <div id="authModal" class="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 hidden flex items-center justify-center p-4">
-    <div class="glass-card rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4 border border-slate-700">
-      <div class="flex items-center justify-between border-b border-slate-700 pb-3">
-        <h3 class="text-lg font-bold text-white flex items-center space-x-2">
-          <i class="fa-solid fa-user-lock text-indigo-400"></i>
-          <span>LogSentry Authentication</span>
-        </h3>
-        <button onclick="toggleAuthModal()" class="text-slate-400 hover:text-white">&times;</button>
-      </div>
-
-      <form id="loginForm" onsubmit="handleLogin(event)" class="space-y-3">
-        <div>
-          <label class="block text-xs font-semibold text-slate-400 mb-1">Username</label>
-          <input type="text" id="loginUsername" placeholder="admin, operator, or viewer" required class="w-full bg-slate-800 border border-slate-700 rounded p-2 text-sm text-white focus:outline-none focus:border-indigo-500">
-        </div>
-        <div>
-          <label class="block text-xs font-semibold text-slate-400 mb-1">Password</label>
-          <input type="password" id="loginPassword" placeholder="••••••••" required class="w-full bg-slate-800 border border-slate-700 rounded p-2 text-sm text-white focus:outline-none focus:border-indigo-500">
-        </div>
-        <button type="submit" class="w-full bg-indigo-600 hover:bg-indigo-500 text-white font-medium py-2 rounded-lg text-sm transition">
-          Log In
-        </button>
-      </form>
-      <div class="text-xs text-slate-400 border-t border-slate-800 pt-3 space-y-1">
-        <div class="font-semibold text-slate-300">Pre-seeded Credentials:</div>
-        <div>Admin: <code class="text-indigo-300">admin / adminpassword</code></div>
-        <div>Operator: <code class="text-indigo-300">operator / operatorpassword</code></div>
-        <div>Viewer: <code class="text-indigo-300">viewer / viewerpassword</code></div>
-      </div>
-    </div>
-  </div>
-
   <!-- REJECTED LINES MODAL -->
   <div id="rejectedModal" class="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 hidden flex items-center justify-center p-4">
     <div class="glass-card rounded-2xl max-w-4xl w-full p-6 shadow-2xl space-y-4 border border-purple-500/30 max-h-[80vh] flex flex-col">
@@ -521,27 +488,26 @@
 
     async function checkAuth() {
       try {
-        const res = await fetch('/api/me');
+        const res = await fetch('/api/me', { credentials: 'same-origin' });
         const data = await res.json();
         const configBtn = document.querySelector('#configForm button[type="submit"]');
-        if (data.authenticated) {
-          currentUser = data.user;
-          document.getElementById('usernameBadge').textContent = currentUser.username;
-          document.getElementById('roleBadge').textContent = currentUser.role;
-          document.getElementById('authBtn').innerHTML = '<i class="fa-solid fa-right-from-bracket mr-1.5"></i> Logout';
-          document.getElementById('authBtn').onclick = handleLogout;
 
-          if (currentUser.role === 'ADMIN') {
-            if (configBtn) { configBtn.disabled = false; configBtn.classList.remove('opacity-50', 'cursor-not-allowed'); }
-          } else {
-            if (configBtn) { configBtn.disabled = true; configBtn.classList.add('opacity-50', 'cursor-not-allowed'); }
-          }
-        } else {
+        if (!res.ok || !data.authenticated || !data.user) {
           currentUser = null;
           document.getElementById('usernameBadge').textContent = 'Guest (Unauthenticated)';
           document.getElementById('roleBadge').textContent = 'NONE';
-          document.getElementById('authBtn').innerHTML = '<i class="fa-solid fa-right-to-bracket mr-1.5"></i> Login';
-          document.getElementById('authBtn').onclick = toggleAuthModal;
+          if (configBtn) { configBtn.disabled = true; configBtn.classList.add('opacity-50', 'cursor-not-allowed'); }
+          window.location.replace('/static/login/index.html');
+          return;
+        }
+
+        currentUser = data.user;
+        document.getElementById('usernameBadge').textContent = currentUser.username;
+        document.getElementById('roleBadge').textContent = currentUser.role;
+
+        if (currentUser.role === 'ADMIN') {
+          if (configBtn) { configBtn.disabled = false; configBtn.classList.remove('opacity-50', 'cursor-not-allowed'); }
+        } else {
           if (configBtn) { configBtn.disabled = true; configBtn.classList.add('opacity-50', 'cursor-not-allowed'); }
         }
         fetchAlerts();
@@ -798,29 +764,12 @@
       } catch (err) { alert('Config update failed: ' + err); }
     }
 
-    async function handleLogin(e) {
-      e.preventDefault();
-      const u = document.getElementById('loginUsername').value;
-      const p = document.getElementById('loginPassword').value;
-      try {
-        const res = await fetch('/api/login', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ username: u, password: p })
-        });
-        const data = await res.json();
-        if (res.ok) {
-          toggleAuthModal();
-          checkAuth();
-        } else {
-          alert('Login error: ' + data.error);
-        }
-      } catch (err) { alert('Login failed: ' + err); }
-    }
-
     async function handleLogout() {
-      await fetch('/api/logout', { method: 'POST' });
-      checkAuth();
+      try {
+        await fetch('/api/logout', { method: 'POST', credentials: 'same-origin' });
+      } finally {
+        window.location.assign('/static/login/index.html');
+      }
     }
 
     async function fetchRejectedLines() {
@@ -901,7 +850,6 @@
       fetchChart();
     }
 
-    function toggleAuthModal() { document.getElementById('authModal').classList.toggle('hidden'); }
     function toggleRejectedModal() { document.getElementById('rejectedModal').classList.toggle('hidden'); }
     function toggleHistoryModal() { document.getElementById('historyModal').classList.toggle('hidden'); }
 

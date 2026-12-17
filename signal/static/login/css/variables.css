@@ -1,0 +1,149 @@
+/**
+ * LogSentry Enterprise Login — Design System Tokens
+ * Supports Light Mode (default) and Dark Mode via [data-theme="dark"].
+ * Follows corporate SaaS standards (Microsoft Fluent / Atlassian Design).
+ */
+
+:root {
+  /* Typography */
+  --font-sans: "Segoe UI", -apple-system, BlinkMacSystemFont, "Inter", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+
+  /* Brand & Primary Accent */
+  --color-brand-50: #eef2ff;
+  --color-brand-100: #e0e7ff;
+  --color-brand-200: #c7d2fe;
+  --color-brand-500: #4f46e5;
+  --color-brand-600: #4338ca;
+  --color-brand-700: #3730a3;
+
+  /* Light Mode Surfaces */
+  --bg-page: #f4f6f9;
+  --bg-gradient-1: rgba(79, 70, 229, 0.08);
+  --bg-gradient-2: rgba(14, 165, 233, 0.07);
+  --bg-grid-line: rgba(15, 23, 42, 0.035);
+  --bg-card: #ffffff;
+  --bg-subtle: #f8fafc;
+  --bg-input: #ffffff;
+  --bg-input-hover: #f8fafc;
+  --bg-hover: #f1f5f9;
+
+  /* Light Mode Text */
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+  --text-placeholder: #94a3b8;
+  --text-on-brand: #ffffff;
+
+  /* Borders */
+  --border-subtle: #e2e8f0;
+  --border-input: #cbd5e1;
+  --border-input-hover: #94a3b8;
+  --border-focus: #4f46e5;
+
+  /* Semantic Status Colors */
+  --color-error-bg: #fef2f2;
+  --color-error-border: #fecaca;
+  --color-error-text: #b91c1c;
+  --color-error-accent: #dc2626;
+
+  --color-success-bg: #ecfdf5;
+  --color-success-border: #a7f3d0;
+  --color-success-text: #047857;
+  --color-success-accent: #059669;
+
+  --color-info-bg: #eff6ff;
+  --color-info-border: #bfdbfe;
+  --color-info-text: #1d4ed8;
+
+  /* Role Badge Accent Tokens */
+  --role-admin-bg: rgba(79, 70, 229, 0.1);
+  --role-admin-text: #4338ca;
+  --role-admin-border: rgba(79, 70, 229, 0.25);
+
+  --role-operator-bg: rgba(14, 165, 233, 0.1);
+  --role-operator-text: #0369a1;
+  --role-operator-border: rgba(14, 165, 233, 0.25);
+
+  --role-viewer-bg: rgba(16, 185, 129, 0.1);
+  --role-viewer-text: #047857;
+  --role-viewer-border: rgba(16, 185, 129, 0.25);
+
+  /* Elevation & Focus */
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04),
+                 0 12px 32px -4px rgba(15, 23, 42, 0.08),
+                 0 0 0 1px rgba(15, 23, 42, 0.04);
+  --shadow-button: 0 1px 2px rgba(67, 56, 202, 0.2), 0 4px 12px rgba(79, 70, 229, 0.18);
+  --focus-ring: 0 0 0 3px rgba(79, 70, 229, 0.22);
+  --focus-ring-error: 0 0 0 3px rgba(220, 38, 38, 0.18);
+
+  /* Radii & Motion */
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+  --radius-pill: 9999px;
+  --transition-fast: 150ms cubic-bezier(0.2, 0, 0, 1);
+  --transition-base: 220ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+/* Dark Mode Palette (aligned with LogSentry SOC slate theme) */
+[data-theme="dark"] {
+  --bg-page: #0b1120;
+  --bg-gradient-1: rgba(99, 102, 241, 0.16);
+  --bg-gradient-2: rgba(14, 165, 233, 0.11);
+  --bg-grid-line: rgba(148, 163, 184, 0.05);
+  --bg-card: #131c2e;
+  --bg-subtle: #1a253a;
+  --bg-input: #0f172a;
+  --bg-input-hover: #172033;
+  --bg-hover: #1e293b;
+
+  --text-primary: #f8fafc;
+  --text-secondary: #cbd5e1;
+  --text-muted: #94a3b8;
+  --text-placeholder: #64748b;
+  --text-on-brand: #ffffff;
+
+  --border-subtle: #243147;
+  --border-input: #334155;
+  --border-input-hover: #475569;
+  --border-focus: #818cf8;
+
+  --color-brand-500: #6366f1;
+  --color-brand-600: #4f46e5;
+  --color-brand-700: #4338ca;
+
+  --color-error-bg: rgba(127, 29, 29, 0.35);
+  --color-error-border: rgba(248, 113, 113, 0.35);
+  --color-error-text: #fca5a5;
+  --color-error-accent: #f87171;
+
+  --color-success-bg: rgba(6, 78, 59, 0.38);
+  --color-success-border: rgba(52, 211, 153, 0.35);
+  --color-success-text: #6ee7b7;
+  --color-success-accent: #34d399;
+
+  --color-info-bg: rgba(30, 58, 138, 0.35);
+  --color-info-border: rgba(96, 165, 250, 0.35);
+  --color-info-text: #93c5fd;
+
+  --role-admin-bg: rgba(99, 102, 241, 0.18);
+  --role-admin-text: #a5b4fc;
+  --role-admin-border: rgba(129, 140, 248, 0.35);
+
+  --role-operator-bg: rgba(56, 189, 248, 0.16);
+  --role-operator-text: #7dd3fc;
+  --role-operator-border: rgba(56, 189, 248, 0.32);
+
+  --role-viewer-bg: rgba(52, 211, 153, 0.15);
+  --role-viewer-text: #6ee7b7;
+  --role-viewer-border: rgba(52, 211, 153, 0.32);
+
+  --shadow-card: 0 2px 6px rgba(0, 0, 0, 0.35),
+                 0 24px 48px -12px rgba(0, 0, 0, 0.55),
+                 0 0 0 1px rgba(148, 163, 184, 0.12);
+  --shadow-button: 0 1px 2px rgba(0, 0, 0, 0.4), 0 6px 16px rgba(99, 102, 241, 0.25);
+  --focus-ring: 0 0 0 3px rgba(129, 140, 248, 0.28);
+  --focus-ring-error: 0 0 0 3px rgba(248, 113, 113, 0.24);
+}

@@ -1,5 +1,6 @@
 """Engine 4: E4 SIGNAL — Flask RESTful API server with RBAC, Live Tailing Ingestion, Audit Logging, and Dashboard."""
 
+from datetime import datetime, timedelta
 import functools
 import os
 import sys
@@ -86,6 +87,7 @@ def api_login():
     data = request.get_json(silent=True) or request.form
     username = (data.get("username") or "").strip()
     password = (data.get("password") or "").strip()
+    requested_role = (data.get("role") or "").strip().upper()
 
     if not username or not password:
         return jsonify({"error": "Username and password are required"}), 400
@@ -93,6 +95,12 @@ def api_login():
     user = db.get_user_by_username(username)
     if not user or not check_password_hash(user["password_hash"], password):
         return jsonify({"error": "Invalid credentials"}), 401
+
+    if requested_role and user["role"] != requested_role:
+        session.clear()
+        return jsonify({
+            "error": f"Role mismatch: Account '{user['username']}' is assigned '{user['role']}', not '{requested_role}'."
+        }), 403
 
     session["user_id"] = user["user_id"]
     session["username"] = user["username"]
@@ -385,13 +393,18 @@ def api_reset():
 @app.route("/api/simulate-auth-failure", methods=["POST", "GET"])
 @app.route("/simulate", methods=["POST", "GET"])
 def api_simulate():
-    """Push 5 fake HDFS exception events to trigger sliding window alert."""
+    """Push 5 fake HDFS exception events with current timestamps to trigger sliding window alert."""
+    templates = [
+        (143, "WARN", "dfs.DataNode$DataXceiver: Got exception while serving block blk_-1608999687919862906 to /10.251.91.84"),
+        (144, "ERROR", "dfs.DataNode$DataXceiver: Got exception while serving block blk_-1608999687919862907 to /10.251.91.85"),
+        (145, "WARN", "dfs.DataNode$DataXceiver: Got exception while serving block blk_-1608999687919862908 to /10.251.91.86"),
+        (146, "ERROR", "dfs.DataNode$DataXceiver: Got exception while serving block blk_-1608999687919862909 to /10.251.91.87"),
+        (147, "WARN", "dfs.DataNode$DataXceiver: Got exception while serving block blk_-1608999687919862910 to /10.251.91.88"),
+    ]
+    base_ts = datetime.now() - timedelta(seconds=len(templates) - 1)
     fake_lines = [
-        "081109 203518 143 WARN dfs.DataNode$DataXceiver: Got exception while serving block blk_-1608999687919862906 to /10.251.91.84",
-        "081109 203519 144 ERROR dfs.DataNode$DataXceiver: Got exception while serving block blk_-1608999687919862907 to /10.251.91.85",
-        "081109 203520 145 WARN dfs.DataNode$DataXceiver: Got exception while serving block blk_-1608999687919862908 to /10.251.91.86",
-        "081109 203521 146 ERROR dfs.DataNode$DataXceiver: Got exception while serving block blk_-1608999687919862909 to /10.251.91.87",
-        "081109 203522 147 WARN dfs.DataNode$DataXceiver: Got exception while serving block blk_-1608999687919862910 to /10.251.91.88",
+        f"{(base_ts + timedelta(seconds=i)).strftime('%y%m%d %H%M%S')} {pid} {level} {msg}"
+        for i, (pid, level, msg) in enumerate(templates)
     ]
     for line in fake_lines:
         tailer.log_queue.put(("hdfs", line))

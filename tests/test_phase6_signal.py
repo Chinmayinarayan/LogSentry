@@ -514,3 +514,163 @@ def test_error_handling_and_invalid_inputs(client):
     # 5. Live tail stop on inactive source returns 404
     res_stop = client.post("/api/ingest/live/stop", json={"source": "non_existent_source"})
     assert res_stop.status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# 15. Standalone Login Integration, Role Mismatch & Session Lifecycle
+# ---------------------------------------------------------------------------
+
+def test_standalone_login_assets_production_safe(client):
+    """Verify standalone login page assets are served cleanly without demo passwords."""
+    res_html = client.get("/static/login/index.html")
+    assert res_html.status_code == 200
+    html = res_html.get_data(as_text=True)
+    assert 'name="username"' in html
+    assert "adminpassword" not in html
+    assert "operatorpassword" not in html
+    assert "viewerpassword" not in html
+
+    res_cfg = client.get("/static/login/js/config/authConfig.js")
+    assert res_cfg.status_code == 200
+    cfg_js = res_cfg.get_data(as_text=True)
+    assert 'authMode: "api"' in cfg_js
+    assert "showDemoCredentials: false" in cfg_js
+    assert "adminpassword" not in cfg_js
+    assert "operatorpassword" not in cfg_js
+    assert "viewerpassword" not in cfg_js
+
+    res_svc = client.get("/static/login/js/services/authService.js")
+    assert res_svc.status_code == 200
+
+
+def test_login_role_mismatch_leaves_no_active_session(client):
+    """Verify role mismatch rejects login (403) and leaves /api/me unauthenticated."""
+    # Valid credentials for viewer, but requesting ADMIN role
+    res = client.post(
+        "/api/login",
+        json={"username": "viewer", "password": "viewerpassword", "role": "ADMIN"},
+    )
+    assert res.status_code == 403
+    assert "Role mismatch" in res.get_json()["error"]
+
+    # Confirm no Flask session was created
+    me = client.get("/api/me")
+    assert me.status_code == 200
+    assert me.get_json()["authenticated"] is False
+
+    # Protected endpoint must reject with 401
+    assert client.post("/api/config", json={"hdfs_threshold": "10"}).status_code == 401
+
+
+def test_invalid_credentials_leaves_no_session_and_rejects_api(client):
+    """Verify invalid password fails (401) and preserves unauthenticated state."""
+    res = client.post(
+        "/api/login",
+        json={"username": "admin", "password": "not-the-password", "role": "ADMIN"},
+    )
+    assert res.status_code == 401
+    assert client.get("/api/me").get_json()["authenticated"] is False
+    assert client.post("/api/config", json={"hdfs_threshold": "10"}).status_code == 401
+
+
+@pytest.mark.parametrize(
+    "username,password,role,expected_config_status,expected_resolve_status",
+    [
+        ("admin", "adminpassword", "ADMIN", 200, 200),
+        ("operator", "operatorpassword", "OPERATOR", 403, 200),
+        ("viewer", "viewerpassword", "VIEWER", 403, 403),
+    ],
+)
+def test_login_dashboard_access_rbac_and_logout_lifecycle(
+    client, username, password, role, expected_config_status, expected_resolve_status
+):
+    """Verify full Flask session login -> dashboard access -> RBAC -> logout flow per role."""
+    aid = db.save_alert("hdfs", "BURST", 5, 60)
+
+    # 1. Login with matching role
+    res_login = client.post(
+        "/api/login",
+        json={"username": username, "password": password, "role": role},
+    )
+    assert res_login.status_code == 200
+    assert res_login.get_json()["user"]["role"] == role
+
+    # 2. /api/me confirms Flask session is active
+    res_me = client.get("/api/me")
+    assert res_me.status_code == 200
+    assert res_me.get_json()["authenticated"] is True
+    assert res_me.get_json()["user"]["username"] == username
+    assert res_me.get_json()["user"]["role"] == role
+
+    # 3. Dashboard renders without mock sessionStorage fallback and includes redirect + logout
+    res_dash = client.get("/")
+    assert res_dash.status_code == 200
+    dash_html = res_dash.get_data(as_text=True)
+    assert "getMockSessionUser" not in dash_html
+    assert "logsentry_mock_session" not in dash_html
+    assert "authModal" not in dash_html
+    assert "/static/login/index.html" in dash_html
+    assert "handleLogout()" in dash_html
+
+    # 4. Server-side RBAC matches role permissions
+    assert client.post("/api/config", json={"hdfs_threshold": "12"}).status_code == expected_config_status
+    assert client.post(f"/api/alerts/{aid}/resolve").status_code == expected_resolve_status
+
+    # 5. Logout clears Flask session and subsequent protected requests return 401
+    assert client.post("/api/logout").status_code == 200
+    assert client.get("/api/me").get_json()["authenticated"] is False
+    assert client.post("/api/config", json={"hdfs_threshold": "15"}).status_code == 401
+    assert client.post(f"/api/alerts/{aid}/resolve").status_code == 401
+
+
+def test_simulate_auth_failure_uses_current_timestamps_and_triggers_alert(client):
+    """Verify /api/simulate-auth-failure emits current-time HDFS burst records within <=5s and fires after historical replay."""
+    from datetime import datetime
+
+    # Drain any leftover queue entries before test
+    while not tailer.log_queue.empty():
+        tailer.log_queue.get_nowait()
+
+    # Configure W=10, T=3 and seed an older 2008 WARN event (simulating HDFS_2k.log replay)
+    parser.set_config_value("hdfs_window", 10)
+    parser.set_config_value("hdfs_threshold", 3)
+    parser.parse_line(
+        "081111 014431 1127 WARN dfs.DataNode$DataXceiver: Historical replay warning",
+        declared_source="hdfs",
+    )
+
+    before_dt = datetime.now()
+    res = client.post("/api/simulate-auth-failure")
+    after_dt = datetime.now()
+    assert res.status_code == 200
+    payload = res.get_json()
+    assert payload["status"] == "ok"
+    assert payload["queued"] == 5
+
+    queued_records = []
+    while not tailer.log_queue.empty():
+        queued_records.append(tailer.log_queue.get_nowait())
+    assert len(queued_records) == 5
+
+    parsed_epochs = []
+    expected_levels = ["WARN", "ERROR", "WARN", "ERROR", "WARN"]
+    for idx, (src, line) in enumerate(queued_records):
+        assert src == "hdfs"
+        assert "Got exception while serving block blk_-16089996879198629" in line
+        parsed = parser.parse_line(line, declared_source=src)
+        assert parsed is not None
+        assert parsed["log_level"] == expected_levels[idx]
+        ev_dt = datetime.strptime(parsed["timestamp"], "%Y-%m-%d %H:%M:%S")
+        # Must be current (within [before_dt - 10s, after_dt + 2s]), not 2008
+        assert before_dt.timestamp() - 10 <= ev_dt.timestamp() <= after_dt.timestamp() + 2
+        parsed_epochs.append(ev_dt.timestamp())
+
+    # All 5 demo events span <= 5 seconds (fit inside a 10-second window)
+    span_sec = max(parsed_epochs) - min(parsed_epochs)
+    assert 0 <= span_sec <= 5
+
+    # Burst alert must be persisted even after prior 2008 replay event
+    alerts = db.get_alerts()
+    assert len(alerts) >= 1
+    assert alerts[0]["source"] == "HDFS"
+    assert alerts[0]["alert_type"] == "HDFS_ANOMALY_BURST"
