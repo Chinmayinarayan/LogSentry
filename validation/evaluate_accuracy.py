@@ -107,7 +107,9 @@ def evaluate_dataset(log_path, label_path=None, source_type="hdfs"):
         "detected_anomaly_blocks_count": len(detected_block_anomalies),
     }
 
-    # Evaluate against ground truth labels if provided
+    # Evaluate against ground truth labels if provided:
+    # Computes a standard binary confusion matrix over HDFS BlockIds (`TP`, `FP`, `FN`, `TN`)
+    # and derives deterministic classification Precision, Recall, and F1 score.
     if label_path:
         labels = load_anomaly_labels(label_path)
         ground_truth_anomalies = {bid for bid, lbl in labels.items() if lbl == "anomaly"}

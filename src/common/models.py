@@ -152,6 +152,7 @@ class QuarantineRecord:
             "timestamp": self.timestamp,
             "source": self.source,
             "reason": self.reason,
+            # Keep raw_bytes intact as forensics evidence, plus a bounded UTF-8 safe preview for UI display.
             "raw_bytes": self.raw_bytes,
             "raw_text_preview": self.raw_bytes.decode("utf-8", errors="replace")[:200] if isinstance(self.raw_bytes, bytes) else str(self.raw_bytes)[:200],
         }
@@ -203,14 +204,17 @@ class UserSession:
 
     @property
     def is_admin(self) -> bool:
+        """True only for ADMIN (can edit W/T thresholds, manage users, reset DB)."""
         return self.role.upper() == "ADMIN"
 
     @property
     def is_operator(self) -> bool:
+        """True for ADMIN or OPERATOR (can start/stop live tailing and resolve alerts)."""
         return self.role.upper() in ("ADMIN", "OPERATOR")
 
     @property
     def is_viewer(self) -> bool:
+        """True for all valid authenticated roles (read-only access to dashboards and metrics)."""
         return self.role.upper() in ("ADMIN", "OPERATOR", "VIEWER")
 
     def to_dict(self) -> Dict[str, Any]:

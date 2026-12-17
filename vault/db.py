@@ -1,4 +1,22 @@
-"""DBMS Engine — SQLite persistence for events, alerts, users, config, history, and rejected_lines."""
+"""
+Engine 3: E3 VAULT — Authoritative SQLite Persistence Layer.
+
+Role in the 4-Engine Pipeline:
+- Receives classified events, burst alerts, and quarantined records from E2 PARSE.
+- Serves query, statistics, RBAC user, threshold configuration, and audit-history
+  data to E4 SIGNAL's Flask REST API.
+
+Concurrency & Reliability Design (Key Viva Points):
+- WAL Mode (`PRAGMA journal_mode = WAL`): allows multiple readers (dashboard polling)
+  to query without waiting for writers.
+- Single-Writer Synchronization (`_lock = threading.Lock()`): serializes all SQLite
+  write transactions across Flask threads and the queue consumer thread so concurrent
+  writes do not collide with SQLite's single-writer lock.
+- Transactional Integrity (`with conn:`): automatically commits or rolls back atomic
+  multi-table mutations (e.g., resolving an alert + writing to `history`).
+- Security: All SQL statements use parameterized `?` placeholders against SQL injection,
+  and passwords are stored salted/hashed via Werkzeug (`generate_password_hash`).
+"""
 
 import os
 import sqlite3
@@ -6,7 +24,9 @@ import threading
 from datetime import datetime
 from werkzeug.security import generate_password_hash, check_password_hash
 
+# Default SQLite file location; overridable via LOGSENTRY_DB_PATH or set_db_path() for tests.
 DB_PATH = os.environ.get("LOGSENTRY_DB_PATH", os.path.join(os.path.dirname(__file__), "logsentry.db"))
+# Application-level mutex serializing all write transactions into E3 VAULT.
 _lock = threading.Lock()
 
 
@@ -22,7 +42,12 @@ def get_db_path() -> str:
 
 
 def get_db_connection():
-    """Open a SQLite connection with Row factory enabled, timeout and foreign keys enabled."""
+    """Open a SQLite connection with Row factory enabled, timeout and foreign keys enabled.
+
+    - `check_same_thread=False`: permits connections across Flask worker threads.
+    - `sqlite3.Row`: lets callers access columns by name (like dicts) cleanly.
+    - `PRAGMA foreign_keys = ON`: enforces `users(user_id)` references in alerts/config/history.
+    """
     conn = sqlite3.connect(DB_PATH, check_same_thread=False, timeout=30.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON;")
@@ -252,6 +277,7 @@ def get_all_configs():
 
 
 def update_config(key, new_value, user_id):
+    """Atomically upsert threshold config (`key`) and append an audit entry to `history`."""
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     with _lock:
         conn = get_db_connection()
@@ -260,6 +286,7 @@ def update_config(key, new_value, user_id):
                 existing = conn.execute("SELECT value FROM config WHERE key = ?", (key,)).fetchone()
                 old_val = existing["value"] if existing else None
 
+                # SQLite UPSERT preserves the primary key while updating value & author metadata.
                 conn.execute(
                     "INSERT INTO config (key, value, updated_at, updated_by) VALUES (?, ?, ?, ?) "
                     "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at, updated_by = excluded.updated_by",
@@ -383,6 +410,10 @@ def save_events_batch(events_list):
 
 
 def save_rejected_line(source, reason, raw_bytes, timestamp=None):
+    """Quarantine a malformed, binary, oversized, or wrong-source input into `rejected_lines`.
+
+    Stores raw input as an exact SQLite BLOB so forensic bytes cannot corrupt UTF-8 JSON queries.
+    """
     if not timestamp:
         timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     if isinstance(raw_bytes, str):
@@ -404,6 +435,7 @@ def save_rejected_line(source, reason, raw_bytes, timestamp=None):
 
 
 def get_rejected_lines(limit=100):
+    """Fetch recent quarantined records and decode a 200-char UTF-8 safe preview for the UI."""
     conn = get_db_connection()
     try:
         rows = conn.execute(
@@ -414,6 +446,7 @@ def get_rejected_lines(limit=100):
         for r in rows:
             d = dict(r)
             b = d["raw_bytes"]
+            # Convert binary BLOB into a bounded safe string preview and strip raw BLOB before JSON serialization.
             if isinstance(b, bytes):
                 d["raw_bytes_preview"] = b.decode("utf-8", errors="replace")[:200]
             else:
@@ -448,6 +481,7 @@ def save_alert(source, alert_type, event_count, window_duration_sec, timestamp=N
 
 
 def resolve_alert(alert_id, user_id):
+    """Mark an ACTIVE alert RESOLVED and record who resolved it in `history` inside one transaction."""
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     with _lock:
         conn = get_db_connection()
@@ -458,6 +492,7 @@ def resolve_alert(alert_id, user_id):
                     return False
 
                 old_status = alert["status"]
+                # Idempotent guard: resolving an already RESOLVED alert avoids duplicate audit rows.
                 if old_status == "RESOLVED":
                     return True
 
@@ -515,11 +550,13 @@ def get_alert_history(alert_id):
 # --- QUERIES & STATS ---
 
 def get_events(limit=100, offset=0, source=None, level=None, start_time=None, end_time=None):
+    """Query paginated, filtered `events` rows in newest-first order with parameterized WHERE clauses."""
     conn = get_db_connection()
     try:
         clauses = []
         params = []
 
+        # Build SQL conditions dynamically while keeping values strictly bound via `?` parameters.
         if source:
             clauses.append("LOWER(source) = LOWER(?)")
             params.append(source)
@@ -556,6 +593,7 @@ def get_events(limit=100, offset=0, source=None, level=None, start_time=None, en
 
 
 def get_event_stats():
+    """Return aggregate counts across events, warnings/errors, alerts, and quarantine for /api/stats."""
     conn = get_db_connection()
     try:
         total_events = conn.execute("SELECT COUNT(*) AS c FROM events").fetchone()["c"]

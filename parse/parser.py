@@ -1,4 +1,18 @@
-"""DSA Engine — Pre-compiled regex parsing, strict format validation, and time-based sliding-window anomaly detection."""
+"""
+Engine 2: E2 PARSE — Deterministic Log Parsing, Quarantine, and Sliding-Window Burst Detection.
+
+Role in the 4-Engine Pipeline:
+- Input: Receives `(declared_source, raw_line)` records either from E4 SIGNAL's queue consumer
+  (which drains E1 WATCH's `log_queue`) or directly from `watch/tailer.py` when quarantining
+  oversized/binary/malicious ZIP payloads.
+- Output to E3 VAULT (`vault.db`):
+  - Valid lines -> `db.save_event(...)` (stored in `events` table).
+  - Invalid / binary / wrong-source lines -> `db.save_rejected_line(...)` (`rejected_lines` table).
+  - Burst threshold crossings -> `db.save_alert(...)` via `_persist_alert_with_retry(...)` (`alerts` table).
+
+Note: LogSentry is 100% deterministic and rule-based (no ML models). Classification uses
+compiled regular expressions and HTTP status codes; anomaly bursts use a time-bounded deque.
+"""
 
 import queue
 import re
@@ -323,16 +337,19 @@ def parse_nasa_timestamp(time_str):
 def _check_sliding_window(source_category, epoch_timestamp, raw_message):
     """
     Time-based sliding window anomaly detection using collections.deque.
-    FR-06, NFR-04:
-    - Window Reference: Event-Time anchored to the latest observed event timestamp T_max.
-      Active interval is [T_max - W, T_max].
-    - In-order insertion is O(1) via deque.append().
-    - Out-of-order insertion uses bisect.insort (O(N) for collections.deque).
-    - Eviction: Removes events where (T_max - timestamp) > W.
-    - An older event cannot evict a newer event; stale events (t < T_max - W) are ignored.
-    - Maintains independent window deques and independent locks for HDFS and NASA-HTTP.
-    - Database writes occur outside the critical section to avoid lock contention.
-    - Fires alert if event count in active window reaches threshold T.
+
+    Step-by-Step Algorithm (Important for Viva):
+    1. Snapshot current `W` (window_sec) and `T` (threshold) for `cat` from `_config_cache`.
+    2. Acquire the per-source lock (`_source_window_locks[cat]`) so HDFS and NASA-HTTP
+       detection run concurrently without blocking each other.
+    3. Anchor the window to event time (`T_max = window_deque[-1]`):
+       - If incoming `now_ts < T_max - W`, the event is older than the active window
+         (stale/already expired relative to newer events already processed) and is ignored.
+       - Otherwise insert `now_ts` (O(1) append when monotonic, `bisect.insort` if slightly out-of-order).
+    4. Evict expired timestamps from the left while `(T_max - oldest) > W`.
+    5. If remaining count reaches `T`, build `alert_payload`, clear the window so the
+       same burst does not fire repeatedly on subsequent lines, release the lock, and
+       persist the alert outside the critical section via `_persist_alert_with_retry()`.
     """
     cat = "hdfs" if "hdfs" in source_category.lower() else "nasa_http"
     lock = _source_window_locks.get(cat, _window_lock)
@@ -374,6 +391,7 @@ def _check_sliding_window(source_category, epoch_timestamp, raw_message):
 
         # Trigger alert if threshold reached
         if len(window_deque) >= threshold:
+            # Trigger alert if threshold reached; clear deque so the next arrival starts a fresh burst window.
             should_fire = True
             alert_payload = {
                 "source": "HDFS" if cat == "hdfs" else "NASA-HTTP",
@@ -392,10 +410,21 @@ def _check_sliding_window(source_category, epoch_timestamp, raw_message):
 
 def parse_line(line, declared_source="hdfs"):
     """
-    Strictly parse and validate an ingested log line.
-    
-    Returns parsed dict on success.
-    Quarantines malformed/unauthorized lines into E3 Vault rejected_lines table.
+    Strictly parse and validate an ingested log line (main E2 PARSE pipeline entry).
+
+    Pipeline Steps:
+    1. **Forbidden / Corrupt Input Screening (Quarantine First):**
+       Rejects None input, 64KB+ `OVERSIZED_RECORD` markers, Zip-Slip `SECURITY_VIOLATION`
+       markers, and binary null-byte (`\\x00`) payloads into `db.save_rejected_line()`.
+    2. **Ignore Harmless Non-Data Lines:** Skips blank lines and `#` comment lines.
+    3. **Source-Matched Deterministic Regex Validation:**
+       - HDFS (`"hdfs"` in source): validates against `HDFS_REGEX`; classifies anomalous if
+         level is WARN/WARNING/ERROR/FATAL or text mentions `"got exception"` / `"failed"`.
+       - NASA-HTTP: validates against `NASA_HTTP_REGEX`; maps HTTP 200 -> INFO, 302/304/404 ->
+         WARN, >=500 -> ERROR, other non-200 -> WARN; feeds any status != 200 into sliding window.
+       - Unknown declared source: tries HDFS then NASA regex before quarantining.
+    4. **Persistence:** Valid lines go to `db.save_event()`; format mismatches are quarantined
+       in `rejected_lines` with raw bytes preserved so no data is silently lost.
     """
     if line is None:
         db.save_rejected_line(declared_source, "Null line input", b"")
@@ -471,6 +500,7 @@ def parse_line(line, declared_source="hdfs"):
         status_code = int(gd["status"])
         message = clean_line
 
+        # Deterministic HTTP status-to-severity classification (no ML).
         if status_code == 200:
             level = "INFO"
         elif status_code in (302, 304):
@@ -490,6 +520,7 @@ def parse_line(line, declared_source="hdfs"):
             timestamp=ts_str,
         )
 
+        # Every non-200 HTTP response contributes to the NASA-HTTP anomaly burst window.
         if status_code != 200:
             _check_sliding_window("nasa_http", ts_epoch, message)
 
