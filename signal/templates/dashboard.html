@@ -11,186 +11,476 @@
   <!-- FontAwesome Icons -->
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
   <style>
-    body { background-color: #0f172a; color: #f8fafc; font-family: system-ui, -apple-system, sans-serif; }
-    .glass { background: rgba(30, 41, 59, 0.7); backdrop-filter: blur(12px); border: 1px solid rgba(255,255,255,0.08); }
-    .glass-card { background: #1e293b; border: 1px solid #334155; }
+    :root {
+      color-scheme: dark;
+    }
+    body {
+      background-color: #090e1a;
+      background-image: radial-gradient(circle at 18% 0%, rgba(99, 102, 241, 0.08), transparent 40%),
+                        radial-gradient(circle at 85% 10%, rgba(16, 185, 129, 0.05), transparent 35%);
+      color: #f8fafc;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    .glass {
+      background: rgba(15, 23, 42, 0.86);
+      backdrop-filter: blur(14px);
+      border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+    }
+    .glass-sidebar {
+      background: rgba(15, 23, 42, 0.96);
+      backdrop-filter: blur(14px);
+      border-right: 1px solid rgba(148, 163, 184, 0.14);
+    }
+    .glass-card {
+      background: linear-gradient(180deg, rgba(30, 41, 59, 0.92) 0%, rgba(23, 32, 48, 0.95) 100%);
+      border: 1px solid rgba(148, 163, 184, 0.16);
+      box-shadow: 0 10px 30px -12px rgba(2, 6, 23, 0.7);
+    }
+    .nav-item {
+      border-left: 3px solid transparent;
+      transition: all 0.16s ease;
+    }
+    .nav-item:hover {
+      background: rgba(51, 65, 85, 0.45);
+      color: #f8fafc;
+    }
+    .nav-item-active {
+      background: rgba(99, 102, 241, 0.16);
+      color: #e0e7ff;
+      border-left-color: #6366f1;
+    }
   </style>
 </head>
-<body class="min-h-screen pb-12">
+<body class="min-h-screen flex flex-col">
 
   <!-- TOP NAVIGATION BAR -->
-  <nav class="glass sticky top-0 z-40 px-6 py-4 flex items-center justify-between shadow-lg">
-    <div class="flex items-center space-x-3">
-      <div class="w-10 h-10 rounded-lg bg-indigo-600 flex items-center justify-center text-white font-bold text-xl shadow-lg shadow-indigo-500/30">
+  <nav class="glass sticky top-0 z-40 px-4 sm:px-6 py-3.5 flex items-center justify-between shadow-lg">
+    <div class="flex items-center space-x-3 min-w-0">
+      <button id="sidebarToggleBtn" type="button" onclick="toggleSidebar()" aria-label="Toggle navigation sidebar" class="lg:hidden inline-flex items-center justify-center w-9 h-9 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition">
+        <i class="fa-solid fa-bars"></i>
+      </button>
+      <div class="w-10 h-10 rounded-lg bg-indigo-600 flex items-center justify-center text-white font-bold text-xl shadow-lg shadow-indigo-500/30 shrink-0">
         <i class="fa-solid fa-shield-halved"></i>
       </div>
-      <div>
-        <h1 class="text-xl font-bold tracking-wide text-white">LogSentry <span class="text-xs px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">v2.0 Production</span></h1>
-        <p class="text-xs text-slate-400">Multi-threaded HDFS & NASA-HTTP Analysis System</p>
+      <div class="min-w-0">
+        <h1 class="text-base sm:text-xl font-bold tracking-wide text-white truncate">
+          LogSentry <span class="text-[11px] px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 align-middle">v2.0 SOC</span>
+        </h1>
+        <p class="text-[11px] sm:text-xs text-slate-400 truncate">Multi-threaded HDFS &amp; NASA-HTTP Analysis System</p>
       </div>
     </div>
 
     <!-- USER & AUTH STATUS -->
-    <div class="flex items-center space-x-4">
-      <div id="userInfo" class="flex items-center space-x-2 text-sm">
-        <span class="text-slate-400">User:</span>
+    <div class="flex items-center space-x-3 sm:space-x-4 shrink-0">
+      <button type="button" onclick="navigateTo('live-monitoring')" class="hidden md:inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-slate-800/80 border border-slate-700 text-xs text-slate-300 hover:border-indigo-500/50 transition" title="Go to Live Monitoring">
+        <span id="topLiveDot" class="w-2 h-2 rounded-full bg-slate-400"></span>
+        <span>Tail:</span>
+        <span id="topLiveText" class="font-semibold text-slate-300">STOPPED</span>
+      </button>
+
+      <div id="userInfo" class="flex items-center space-x-2 text-xs sm:text-sm bg-slate-800/60 px-3 py-1.5 rounded-lg border border-slate-700/70">
+        <i class="fa-solid fa-user-shield text-indigo-400 hidden sm:inline"></i>
+        <span class="text-slate-400 hidden sm:inline">User:</span>
         <span id="usernameBadge" class="font-semibold text-indigo-300">Guest (Unauthenticated)</span>
-        <span id="roleBadge" class="text-xs px-2 py-0.5 rounded bg-slate-700 text-slate-300">NONE</span>
+        <span id="roleBadge" class="text-[11px] px-2 py-0.5 rounded bg-slate-700 text-slate-200 font-semibold">NONE</span>
       </div>
-      <button id="authBtn" onclick="handleLogout()" class="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-medium text-sm transition shadow-md">
-        <i class="fa-solid fa-right-from-bracket mr-1.5"></i> Logout
+
+      <button id="authBtn" onclick="handleLogout()" class="px-3 sm:px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-medium text-xs sm:text-sm transition shadow-md">
+        <i class="fa-solid fa-right-from-bracket sm:mr-1.5"></i><span class="hidden sm:inline"> Logout</span>
       </button>
     </div>
   </nav>
 
-  <div class="max-w-7xl mx-auto px-6 pt-6 space-y-6">
+  <!-- MOBILE SIDEBAR BACKDROP -->
+  <div id="sidebarBackdrop" onclick="closeSidebar()" class="fixed inset-0 bg-black/60 backdrop-blur-xs z-30 hidden lg:hidden"></div>
 
-    <!-- METRICS CARDS GRID -->
-    <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4">
-      <div class="glass-card rounded-xl p-5 border-l-4 border-indigo-500 shadow">
-        <div class="flex items-center justify-between text-slate-400 text-xs font-semibold uppercase tracking-wider">
-          <span>Total Classified Events</span>
-          <i class="fa-solid fa-database text-indigo-400 text-base"></i>
+  <!-- PERSISTENT SIDEBAR + MAIN SHELL -->
+  <div class="flex flex-1 min-h-0">
+
+    <!-- LEFT PERSISTENT SIDEBAR -->
+    <aside id="appSidebar" aria-label="SOC Navigation" class="glass-sidebar fixed lg:sticky top-[65px] sm:top-[71px] left-0 z-30 w-64 h-[calc(100vh-65px)] sm:h-[calc(100vh-71px)] shrink-0 flex flex-col justify-between overflow-y-auto transform -translate-x-full lg:translate-x-0 transition-transform duration-200 ease-out">
+      <div class="py-5 px-3 space-y-6">
+
+        <div>
+          <div class="px-3 mb-2 text-[10px] font-bold uppercase tracking-widest text-slate-500">SOC Monitoring</div>
+          <nav class="space-y-1">
+            <button id="nav-overview" type="button" onclick="navigateTo('overview')" class="nav-item nav-item-active w-full flex items-center justify-between px-3 py-2.5 rounded-r-lg text-sm font-medium text-slate-300 text-left">
+              <span class="flex items-center space-x-3">
+                <i class="fa-solid fa-gauge-high w-4 text-center text-indigo-400"></i>
+                <span>Overview</span>
+              </span>
+            </button>
+
+            <button id="nav-live-monitoring" type="button" onclick="navigateTo('live-monitoring')" class="nav-item w-full flex items-center justify-between px-3 py-2.5 rounded-r-lg text-sm font-medium text-slate-300 text-left">
+              <span class="flex items-center space-x-3">
+                <i class="fa-solid fa-tower-broadcast w-4 text-center text-emerald-400"></i>
+                <span>Live Monitoring</span>
+              </span>
+              <span id="navLiveStatusDot" class="w-2 h-2 rounded-full bg-slate-400" title="Live tailing state"></span>
+            </button>
+
+            <button id="nav-events" type="button" onclick="navigateTo('events')" class="nav-item w-full flex items-center justify-between px-3 py-2.5 rounded-r-lg text-sm font-medium text-slate-300 text-left">
+              <span class="flex items-center space-x-3">
+                <i class="fa-solid fa-list-check w-4 text-center text-indigo-400"></i>
+                <span>Events</span>
+              </span>
+              <span id="navEventsCount" class="text-[11px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 font-mono">0</span>
+            </button>
+
+            <button id="nav-alerts" type="button" onclick="navigateTo('alerts')" class="nav-item w-full flex items-center justify-between px-3 py-2.5 rounded-r-lg text-sm font-medium text-slate-300 text-left">
+              <span class="flex items-center space-x-3">
+                <i class="fa-solid fa-bell w-4 text-center text-rose-400"></i>
+                <span>Alerts</span>
+              </span>
+              <span id="navAlertsCount" class="text-[11px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 font-mono">0</span>
+            </button>
+          </nav>
         </div>
-        <div id="statTotalEvents" class="text-2xl font-bold text-white mt-2">0</div>
-        <div class="text-xs text-slate-400 mt-1">
-          HDFS: <span id="statHdfs" class="text-indigo-300 font-semibold">0</span> | NASA: <span id="statNasa" class="text-indigo-300 font-semibold">0</span>
+
+        <div>
+          <div class="px-3 mb-2 text-[10px] font-bold uppercase tracking-widest text-slate-500">Ingestion &amp; Locker</div>
+          <nav class="space-y-1">
+            <button id="nav-ingestion" type="button" onclick="navigateTo('ingestion')" class="nav-item w-full flex items-center justify-between px-3 py-2.5 rounded-r-lg text-sm font-medium text-slate-300 text-left">
+              <span class="flex items-center space-x-3">
+                <i class="fa-solid fa-file-arrow-up w-4 text-center text-indigo-400"></i>
+                <span>Ingestion</span>
+              </span>
+            </button>
+
+            <button id="nav-quarantine" type="button" onclick="navigateTo('quarantine')" class="nav-item w-full flex items-center justify-between px-3 py-2.5 rounded-r-lg text-sm font-medium text-slate-300 text-left">
+              <span class="flex items-center space-x-3">
+                <i class="fa-solid fa-ban w-4 text-center text-amber-400"></i>
+                <span>Quarantine</span>
+              </span>
+              <span id="navQuarantineCount" class="text-[11px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 font-mono">0</span>
+            </button>
+          </nav>
         </div>
+
+        <div>
+          <div class="px-3 mb-2 text-[10px] font-bold uppercase tracking-widest text-slate-500">Operations</div>
+          <nav class="space-y-1">
+            <button id="nav-system-status" type="button" onclick="navigateTo('system-status')" class="nav-item w-full flex items-center justify-between px-3 py-2.5 rounded-r-lg text-sm font-medium text-slate-300 text-left">
+              <span class="flex items-center space-x-3">
+                <i class="fa-solid fa-server w-4 text-center text-emerald-400"></i>
+                <span>System Status</span>
+              </span>
+              <span id="navSystemDot" class="w-2 h-2 rounded-full bg-emerald-400"></span>
+            </button>
+
+            <button id="nav-administration" type="button" onclick="navigateTo('administration')" class="nav-item w-full flex items-center justify-between px-3 py-2.5 rounded-r-lg text-sm font-medium text-slate-300 text-left">
+              <span class="flex items-center space-x-3">
+                <i class="fa-solid fa-sliders w-4 text-center text-indigo-400"></i>
+                <span>Administration</span>
+              </span>
+              <span id="navAdminTag" class="text-[10px] px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 font-semibold">ADMIN</span>
+            </button>
+          </nav>
+        </div>
+
       </div>
 
-      <div class="glass-card rounded-xl p-5 border-l-4 border-amber-500 shadow">
-        <div class="flex items-center justify-between text-slate-400 text-xs font-semibold uppercase tracking-wider">
-          <span>Errors & Warnings</span>
-          <i class="fa-solid fa-triangle-exclamation text-amber-400 text-base"></i>
-        </div>
-        <div id="statErrors" class="text-2xl font-bold text-amber-400 mt-2">0</div>
-        <div class="text-xs text-slate-400 mt-1">
-          WARN: <span id="statWarn" class="text-amber-300 font-semibold">0</span> | ERROR: <span id="statErr" class="text-rose-400 font-semibold">0</span>
-        </div>
-      </div>
-
-      <div class="glass-card rounded-xl p-5 border-l-4 border-rose-500 shadow">
-        <div class="flex items-center justify-between text-slate-400 text-xs font-semibold uppercase tracking-wider">
-          <span>Burst Alerts</span>
-          <i class="fa-solid fa-bell text-rose-400 text-base"></i>
-        </div>
-        <div class="text-2xl font-bold text-rose-400 mt-2">
-          <span id="statActiveAlerts">0</span> <span class="text-xs font-normal text-slate-400">active</span>
-        </div>
-        <div class="text-xs text-slate-400 mt-1">
-          Resolved: <span id="statResolvedAlerts" class="text-emerald-400 font-semibold">0</span>
-        </div>
-      </div>
-
-      <div class="glass-card rounded-xl p-5 border-l-4 border-purple-500 shadow">
-        <div class="flex items-center justify-between text-slate-400 text-xs font-semibold uppercase tracking-wider">
-          <span>Quarantined / Rejected</span>
-          <i class="fa-solid fa-ban text-purple-400 text-base"></i>
-        </div>
-        <div id="statRejected" class="text-2xl font-bold text-purple-300 mt-2">0</div>
-        <div class="text-xs text-slate-400 mt-1 cursor-pointer hover:underline text-purple-400" onclick="fetchRejectedLines()">
-          View quarantine locker &rarr;
-        </div>
-      </div>
-
-      <div class="glass-card rounded-xl p-5 border-l-4 border-emerald-500 shadow">
-        <div class="flex items-center justify-between text-slate-400 text-xs font-semibold uppercase tracking-wider">
-          <span>Engine & Ingestion Queue</span>
-          <i class="fa-solid fa-network-wired text-emerald-400 text-base"></i>
-        </div>
-        <div class="text-lg font-bold text-emerald-400 mt-2 flex items-center space-x-2">
-          <span class="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse"></span>
-          <span>ONLINE</span>
-        </div>
-        <div class="text-xs text-slate-400 mt-1">
-          Threads: <span id="statThreads" class="text-white font-medium">0</span> | Queue: <span id="statQueue" class="text-white font-medium">0</span>
-        </div>
-      </div>
-    </div>
-
-    <!-- PENDING ALERT PERSISTENCE BUFFER METRICS (E2 RELIABILITY MONITOR) -->
-    <div class="glass-card rounded-xl p-5 shadow border border-slate-700">
-      <div class="flex flex-col md:flex-row items-start md:items-center justify-between gap-2 border-b border-slate-700/60 pb-3">
-        <div class="flex items-center space-x-2">
-          <i class="fa-solid fa-shield-virus text-indigo-400"></i>
-          <span class="text-sm font-bold text-white">E2 Pending Alert Persistence Buffers (FIFO Serialization Monitoring)</span>
-        </div>
-        <div class="flex items-center space-x-2">
-          <span id="bufStatusBadge" class="text-xs px-2.5 py-0.5 rounded bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
-            Buffers Synchronized
+      <div class="p-4 border-t border-slate-800/80 text-[11px] text-slate-400 space-y-1.5 bg-slate-900/50">
+        <div class="flex items-center justify-between">
+          <span>Engine Pipeline</span>
+          <span class="inline-flex items-center gap-1.5 text-emerald-400 font-semibold">
+            <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span> ONLINE
           </span>
-          <span class="text-[11px] text-slate-400">Live Polling (every 3s)</span>
+        </div>
+        <div class="text-slate-500">E1 WATCH &bull; E2 PARSE &bull; E3 VAULT &bull; E4 SIGNAL</div>
+      </div>
+    </aside>
+
+    <!-- MAIN CONTENT VIEWPORT -->
+    <main class="flex-1 min-w-0 px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+
+      <!-- SECTION HEADER BAR -->
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-800 pb-4">
+        <div>
+          <h2 id="currentSectionTitle" class="text-xl sm:text-2xl font-bold text-white tracking-tight">Security Operations Overview</h2>
+          <p id="currentSectionSubtitle" class="text-xs sm:text-sm text-slate-400">Real-time classified stream metrics, anomaly bursts, and engine telemetry.</p>
+        </div>
+        <div class="text-xs text-slate-400 flex items-center gap-2">
+          <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+          <span>Live Polling (3s refresh)</span>
         </div>
       </div>
-      <div class="grid grid-cols-1 md:grid-cols-2 gap-4 pt-3 text-xs">
-        <div class="bg-slate-800/60 rounded-lg p-3 border border-slate-700/50 space-y-1">
-          <div class="flex justify-between font-bold text-slate-300">
-            <span>HDFS Alert Buffer</span>
-            <span id="bufHdfsUtil" class="text-indigo-400">0% utilized</span>
+
+      <!-- ===============================================================
+           1. OVERVIEW SECTION
+           =============================================================== -->
+      <section id="section-overview" class="space-y-6">
+
+        <!-- KPI CARDS GRID -->
+        <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-4">
+          <div class="glass-card rounded-xl p-5 border-l-4 border-indigo-500">
+            <div class="flex items-center justify-between text-slate-400 text-xs font-semibold uppercase tracking-wider">
+              <span>Total Classified Events</span>
+              <i class="fa-solid fa-database text-indigo-400 text-base"></i>
+            </div>
+            <div id="statTotalEvents" class="text-2xl font-bold text-white mt-2">0</div>
+            <div class="text-xs text-slate-400 mt-1">
+              HDFS: <span id="statHdfs" class="text-indigo-300 font-semibold">0</span> | NASA: <span id="statNasa" class="text-indigo-300 font-semibold">0</span>
+            </div>
           </div>
-          <div class="text-slate-400">
-            Pending in memory: <span id="bufHdfsPending" class="text-white font-semibold">0</span> / 1,000 capacity
+
+          <div class="glass-card rounded-xl p-5 border-l-4 border-amber-500">
+            <div class="flex items-center justify-between text-slate-400 text-xs font-semibold uppercase tracking-wider">
+              <span>Errors &amp; Warnings</span>
+              <i class="fa-solid fa-triangle-exclamation text-amber-400 text-base"></i>
+            </div>
+            <div id="statErrors" class="text-2xl font-bold text-amber-400 mt-2">0</div>
+            <div class="text-xs text-slate-400 mt-1">
+              WARN: <span id="statWarn" class="text-amber-300 font-semibold">0</span> | ERROR: <span id="statErr" class="text-rose-400 font-semibold">0</span>
+            </div>
           </div>
-          <div class="text-slate-400">
-            Dropped count (buffer overflow): <span id="bufHdfsDropped" class="text-rose-400 font-semibold">0</span>
+
+          <div class="glass-card rounded-xl p-5 border-l-4 border-rose-500">
+            <div class="flex items-center justify-between text-slate-400 text-xs font-semibold uppercase tracking-wider">
+              <span>Burst Alerts</span>
+              <i class="fa-solid fa-bell text-rose-400 text-base"></i>
+            </div>
+            <div class="text-2xl font-bold text-rose-400 mt-2">
+              <span id="statActiveAlerts">0</span> <span class="text-xs font-normal text-slate-400">active</span>
+            </div>
+            <div class="text-xs text-slate-400 mt-1 flex items-center justify-between">
+              <span>Resolved: <span id="statResolvedAlerts" class="text-emerald-400 font-semibold">0</span></span>
+              <button type="button" onclick="navigateTo('alerts')" class="text-rose-300 hover:underline">View &rarr;</button>
+            </div>
+          </div>
+
+          <div class="glass-card rounded-xl p-5 border-l-4 border-amber-400">
+            <div class="flex items-center justify-between text-slate-400 text-xs font-semibold uppercase tracking-wider">
+              <span>Quarantined / Rejected</span>
+              <i class="fa-solid fa-ban text-amber-300 text-base"></i>
+            </div>
+            <div id="statRejected" class="text-2xl font-bold text-amber-300 mt-2">0</div>
+            <div class="text-xs mt-1 cursor-pointer hover:underline text-indigo-300" onclick="fetchRejectedLines(true)">
+              View quarantine locker &rarr;
+            </div>
+          </div>
+
+          <div class="glass-card rounded-xl p-5 border-l-4 border-emerald-500">
+            <div class="flex items-center justify-between text-slate-400 text-xs font-semibold uppercase tracking-wider">
+              <span>Engine &amp; Queue Status</span>
+              <i class="fa-solid fa-network-wired text-emerald-400 text-base"></i>
+            </div>
+            <div class="text-lg font-bold text-emerald-400 mt-2 flex items-center space-x-2">
+              <span class="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse"></span>
+              <span>ONLINE</span>
+            </div>
+            <div class="text-xs text-slate-400 mt-1">
+              Threads: <span id="statThreads" class="text-white font-medium">0</span> | Queue: <span id="statQueue" class="text-white font-medium">0</span>
+            </div>
           </div>
         </div>
-        <div class="bg-slate-800/60 rounded-lg p-3 border border-slate-700/50 space-y-1">
-          <div class="flex justify-between font-bold text-slate-300">
-            <span>NASA-HTTP Alert Buffer</span>
-            <span id="bufNasaUtil" class="text-indigo-400">0% utilized</span>
+
+        <!-- OVERVIEW CHART + RECENT ACTIVITY SUMMARY -->
+        <div class="grid grid-cols-1 xl:grid-cols-3 gap-6">
+          <div class="xl:col-span-2 glass-card rounded-xl p-6">
+            <div class="flex items-center justify-between mb-4">
+              <h3 class="text-base sm:text-lg font-bold text-white flex items-center space-x-2">
+                <i class="fa-solid fa-chart-line text-indigo-400"></i>
+                <span>Live Ingestion &amp; Error Rate Timeline</span>
+              </h3>
+              <button type="button" onclick="navigateTo('events')" class="text-xs text-indigo-300 hover:underline">Open Event Stream &rarr;</button>
+            </div>
+            <div class="h-64">
+              <canvas id="timelineChart"></canvas>
+            </div>
           </div>
-          <div class="text-slate-400">
-            Pending in memory: <span id="bufNasaPending" class="text-white font-semibold">0</span> / 1,000 capacity
-          </div>
-          <div class="text-slate-400">
-            Dropped count (buffer overflow): <span id="bufNasaDropped" class="text-rose-400 font-semibold">0</span>
+
+          <div class="glass-card rounded-xl p-6 flex flex-col justify-between space-y-4">
+            <div class="space-y-4">
+              <div class="flex items-center justify-between border-b border-slate-700/70 pb-3">
+                <h3 class="text-base font-bold text-white flex items-center space-x-2">
+                  <i class="fa-solid fa-bolt text-amber-400"></i>
+                  <span>Recent Activity</span>
+                </h3>
+                <button type="button" onclick="navigateTo('system-status')" class="text-xs text-indigo-300 hover:underline">System Status &rarr;</button>
+              </div>
+
+              <div class="bg-slate-900/60 border border-slate-700/60 rounded-lg p-3 flex items-center justify-between text-xs">
+                <span class="text-slate-300 font-medium">Live File Tailing (E1 WATCH)</span>
+                <span id="overviewLiveTailPill" class="px-2 py-0.5 rounded-full font-bold bg-slate-700/80 text-slate-300 border border-slate-600">STOPPED</span>
+              </div>
+
+              <div>
+                <div class="text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-2">Latest Alerts</div>
+                <div id="overviewRecentAlerts" class="space-y-2 text-xs text-slate-400">
+                  <div class="text-slate-500">No active anomaly alerts.</div>
+                </div>
+              </div>
+
+              <div>
+                <div class="text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-2">Latest Classified Logs</div>
+                <div id="overviewRecentEvents" class="space-y-2 text-xs text-slate-400">
+                  <div class="text-slate-500">No events ingested yet.</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="pt-2 border-t border-slate-800 flex items-center justify-between text-xs">
+              <button type="button" onclick="navigateTo('live-monitoring')" class="text-emerald-400 hover:underline">
+                <i class="fa-solid fa-play mr-1"></i> Manage Watchers
+              </button>
+              <button type="button" onclick="navigateTo('ingestion')" class="text-indigo-300 hover:underline">
+                <i class="fa-solid fa-upload mr-1"></i> Upload Logs
+              </button>
+            </div>
           </div>
         </div>
-      </div>
-    </div>
 
-    <!-- MAIN DASHBOARD CONTENT GRID -->
-    <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      </section>
 
-      <!-- LEFT 2 COLUMNS: CHART + ACTIVE ALERTS + INGESTION -->
-      <div class="lg:col-span-2 space-y-6">
+      <!-- ===============================================================
+           2. LIVE MONITORING SECTION
+           =============================================================== -->
+      <section id="section-live-monitoring" class="hidden space-y-6">
+        <div class="grid grid-cols-1 lg:grid-cols-5 gap-6">
 
-        <!-- TIMESERIES CHART -->
-        <div class="glass-card rounded-xl p-6 shadow">
-          <div class="flex items-center justify-between mb-4">
-            <h2 class="text-lg font-bold text-white flex items-center space-x-2">
-              <i class="fa-solid fa-chart-line text-indigo-400"></i>
-              <span>Live Ingestion & Error Rate Timeline</span>
-            </h2>
-            <span class="text-xs text-slate-400">Live Polling (3s refresh)</span>
+          <!-- LIVE TAILING CONTROL FORM -->
+          <div class="lg:col-span-2 glass-card rounded-xl p-6 space-y-4">
+            <div class="flex items-center justify-between gap-2 border-b border-slate-700/70 pb-3">
+              <h3 class="font-bold text-white flex items-center space-x-2">
+                <i class="fa-solid fa-play text-emerald-400"></i>
+                <span>Live File Tailing Mode</span>
+              </h3>
+              <span id="liveTailStatusBadge" class="inline-flex items-center gap-1.5 text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-slate-700/80 text-slate-300 border border-slate-600">
+                <span id="liveTailStatusDot" class="w-2 h-2 rounded-full bg-slate-400"></span>
+                <span id="liveTailStatusText">STOPPED</span>
+              </span>
+            </div>
+
+            <form id="liveTailForm" onsubmit="handleLiveTailStart(event)" class="space-y-3">
+              <div>
+                <label class="block text-xs font-semibold text-slate-400 mb-1">Source Name</label>
+                <input type="text" id="liveSource" placeholder="e.g. hdfs or nasa_http" required class="w-full bg-slate-900/80 border border-slate-700 rounded-lg p-2.5 text-sm text-white focus:outline-none focus:border-indigo-500">
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-400 mb-1">Local File Path</label>
+                <input type="text" id="livePath" placeholder="C:\logs\live_tail_test.log" required class="w-full bg-slate-900/80 border border-slate-700 rounded-lg p-2.5 text-sm text-white focus:outline-none focus:border-indigo-500">
+              </div>
+              <div class="flex space-x-2 pt-1">
+                <button type="submit" class="flex-1 bg-emerald-600 hover:bg-emerald-500 text-white font-medium py-2.5 rounded-lg text-xs sm:text-sm transition">
+                  <i class="fa-solid fa-play mr-1"></i> Start Tailing
+                </button>
+                <button type="button" onclick="handleLiveTailStop()" class="flex-1 bg-rose-600 hover:bg-rose-500 text-white font-medium py-2.5 rounded-lg text-xs sm:text-sm transition">
+                  <i class="fa-solid fa-stop mr-1"></i> Stop Tailing
+                </button>
+              </div>
+            </form>
+
+            <div class="pt-3 border-t border-slate-700/70">
+              <button onclick="triggerSimulation()" class="w-full bg-slate-800 hover:bg-slate-700 border border-slate-700 text-indigo-300 font-medium py-2.5 rounded-lg text-xs transition">
+                <i class="fa-solid fa-bolt mr-1 text-amber-400"></i> Trigger Demo Anomaly Burst
+              </button>
+            </div>
           </div>
-          <div class="h-64">
-            <canvas id="timelineChart"></canvas>
+
+          <!-- ACTIVE WATCHER LIST -->
+          <div class="lg:col-span-3 glass-card rounded-xl p-6 space-y-4">
+            <div class="flex items-center justify-between border-b border-slate-700/70 pb-3">
+              <div>
+                <h3 class="font-bold text-white flex items-center space-x-2">
+                  <i class="fa-solid fa-tower-broadcast text-indigo-400"></i>
+                  <span>Active File Watchers</span>
+                </h3>
+                <p class="text-xs text-slate-400 mt-0.5">Live state synchronized directly from E1 WATCH backend every 3 seconds.</p>
+              </div>
+              <button type="button" onclick="fetchStats()" class="text-xs px-3 py-1.5 bg-slate-800 hover:bg-slate-700 rounded-lg text-indigo-300 border border-slate-700 transition">
+                <i class="fa-solid fa-rotate-right mr-1"></i> Refresh
+              </button>
+            </div>
+
+            <div id="liveTailStatusPanel" class="rounded-lg bg-slate-900/60 border border-slate-700/80 p-3.5 text-xs text-slate-400 space-y-2">
+              <div>No active file watchers running.</div>
+            </div>
+          </div>
+
+        </div>
+      </section>
+
+      <!-- ===============================================================
+           3. EVENTS SECTION
+           =============================================================== -->
+      <section id="section-events" class="hidden space-y-6">
+        <div class="glass-card rounded-xl p-6 space-y-4">
+          <div class="flex flex-col md:flex-row items-start md:items-center justify-between gap-4 border-b border-slate-700 pb-4">
+            <div>
+              <h3 class="text-lg font-bold text-white flex items-center space-x-2">
+                <i class="fa-solid fa-list-check text-indigo-400"></i>
+                <span>Classified Log Stream</span>
+              </h3>
+              <p id="eventsTotalMeta" class="text-xs text-slate-400 mt-0.5">Latest 50 parsed and classified log events.</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-3">
+              <select id="filterSource" onchange="fetchEvents()" class="bg-slate-900 border border-slate-700 rounded-lg p-2 text-xs text-white">
+                <option value="">All Sources</option>
+                <option value="HDFS">HDFS</option>
+                <option value="NASA-HTTP">NASA-HTTP</option>
+              </select>
+              <select id="filterLevel" onchange="fetchEvents()" class="bg-slate-900 border border-slate-700 rounded-lg p-2 text-xs text-white">
+                <option value="">All Levels</option>
+                <option value="INFO">INFO</option>
+                <option value="WARN">WARN</option>
+                <option value="ERROR">ERROR</option>
+              </select>
+              <button onclick="fetchEvents()" class="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-500 rounded-lg text-xs font-semibold text-white transition">
+                <i class="fa-solid fa-rotate-right mr-1"></i> Refresh
+              </button>
+            </div>
+          </div>
+
+          <div class="overflow-x-auto">
+            <table class="w-full text-left text-xs text-slate-300">
+              <thead class="uppercase bg-slate-900/90 text-slate-400 border-b border-slate-700">
+                <tr>
+                  <th class="py-3 px-4">ID</th>
+                  <th class="py-3 px-4">Timestamp</th>
+                  <th class="py-3 px-4">Source</th>
+                  <th class="py-3 px-4">Level</th>
+                  <th class="py-3 px-4">Host / Component</th>
+                  <th class="py-3 px-4">Raw Classified Message</th>
+                </tr>
+              </thead>
+              <tbody id="eventsTableBody" class="divide-y divide-slate-800/90">
+                <tr>
+                  <td colspan="6" class="py-8 text-center text-slate-500">No events ingested yet.</td>
+                </tr>
+              </tbody>
+            </table>
           </div>
         </div>
+      </section>
 
-        <!-- ANOMALY ALERTS TABLE -->
-        <div class="glass-card rounded-xl p-6 shadow">
-          <div class="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 mb-4">
-            <h2 class="text-lg font-bold text-white flex items-center space-x-2">
-              <i class="fa-solid fa-circle-exclamation text-rose-400"></i>
-              <span>Sliding-Window Anomaly Alerts</span>
-            </h2>
+      <!-- ===============================================================
+           4. ALERTS SECTION
+           =============================================================== -->
+      <section id="section-alerts" class="hidden space-y-6">
+        <div class="glass-card rounded-xl p-6">
+          <div class="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 mb-4 border-b border-slate-700 pb-4">
+            <div>
+              <h3 class="text-lg font-bold text-white flex items-center space-x-2">
+                <i class="fa-solid fa-circle-exclamation text-rose-400"></i>
+                <span>Sliding-Window Anomaly Alerts</span>
+              </h3>
+              <p class="text-xs text-slate-400 mt-0.5">Bursts exceeding configured W-second / T-threshold rules.</p>
+            </div>
             <div class="flex items-center space-x-2">
-              <select id="alertStatusFilter" onchange="fetchAlerts()" class="bg-slate-800 border border-slate-700 rounded px-2.5 py-1 text-xs text-white">
+              <select id="alertStatusFilter" onchange="fetchAlerts()" class="bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white">
                 <option value="ALL">All Statuses</option>
                 <option value="ACTIVE" selected>Active Only</option>
                 <option value="RESOLVED">Resolved Only</option>
               </select>
-              <button onclick="fetchAlerts()" class="text-xs px-2.5 py-1 bg-slate-800 hover:bg-slate-700 rounded text-indigo-400 border border-slate-700">
+              <button onclick="fetchAlerts()" class="text-xs px-3 py-1.5 bg-slate-800 hover:bg-slate-700 rounded-lg text-indigo-300 border border-slate-700 transition">
                 <i class="fa-solid fa-rotate-right mr-1"></i> Refresh
               </button>
             </div>
           </div>
           <div class="overflow-x-auto">
             <table class="w-full text-left text-sm text-slate-300">
-              <thead class="text-xs uppercase bg-slate-800/80 text-slate-400 border-b border-slate-700">
+              <thead class="text-xs uppercase bg-slate-900/90 text-slate-400 border-b border-slate-700">
                 <tr>
                   <th class="py-3 px-4">Alert ID</th>
                   <th class="py-3 px-4">Timestamp</th>
@@ -209,209 +499,339 @@
             </table>
           </div>
         </div>
+      </section>
 
-        <!-- INGESTION CONTROLS (FILE UPLOAD + LIVE TAILING) -->
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-
-          <!-- FILE INGESTION FORM -->
-          <div class="glass-card rounded-xl p-5 shadow space-y-4">
-            <h3 class="font-bold text-white flex items-center space-x-2">
+      <!-- ===============================================================
+           5. INGESTION SECTION
+           =============================================================== -->
+      <section id="section-ingestion" class="hidden space-y-6">
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div class="glass-card rounded-xl p-6 space-y-4">
+            <h3 class="text-lg font-bold text-white flex items-center space-x-2 border-b border-slate-700/70 pb-3">
               <i class="fa-solid fa-file-arrow-up text-indigo-400"></i>
               <span>File Ingestion (Replay / Zip)</span>
             </h3>
-            <form id="uploadForm" onsubmit="handleUpload(event)" class="space-y-3">
+            <form id="uploadForm" onsubmit="handleUpload(event)" class="space-y-4">
               <div>
-                <label class="block text-xs font-semibold text-slate-400 mb-1">Declared Source Format</label>
-                <select id="uploadSource" class="w-full bg-slate-800 border border-slate-700 rounded p-2 text-sm text-white focus:outline-none focus:border-indigo-500">
+                <label class="block text-xs font-semibold text-slate-400 mb-1.5">Declared Source Format</label>
+                <select id="uploadSource" class="w-full bg-slate-900/80 border border-slate-700 rounded-lg p-2.5 text-sm text-white focus:outline-none focus:border-indigo-500">
                   <option value="hdfs">HDFS Loghub Format</option>
                   <option value="nasa_http">NASA-HTTP Common Log Format</option>
                 </select>
               </div>
               <div>
-                <label class="block text-xs font-semibold text-slate-400 mb-1">Select File (.log, .txt, .zip)</label>
-                <input type="file" id="uploadFile" required class="w-full text-xs text-slate-400 file:mr-3 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-indigo-600 file:text-white hover:file:bg-indigo-500">
+                <label class="block text-xs font-semibold text-slate-400 mb-1.5">Select File (.log, .txt, .zip)</label>
+                <input type="file" id="uploadFile" required class="w-full text-xs text-slate-400 bg-slate-900/60 border border-slate-700 rounded-lg p-2 file:mr-3 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-indigo-600 file:text-white hover:file:bg-indigo-500">
               </div>
-              <button type="submit" class="w-full bg-indigo-600 hover:bg-indigo-500 text-white font-medium py-2 rounded-lg text-sm transition flex items-center justify-center space-x-2">
+              <button type="submit" class="w-full bg-indigo-600 hover:bg-indigo-500 text-white font-medium py-2.5 rounded-lg text-sm transition flex items-center justify-center space-x-2">
                 <i class="fa-solid fa-cloud-arrow-up"></i>
-                <span>Upload & Process Lines</span>
+                <span>Upload &amp; Process Lines</span>
               </button>
             </form>
           </div>
 
-          <!-- LIVE TAILING CONTROL -->
-          <div class="glass-card rounded-xl p-5 shadow space-y-4">
-            <h3 class="font-bold text-white flex items-center space-x-2">
-              <i class="fa-solid fa-play text-emerald-400"></i>
-              <span>Live File Tailing Mode</span>
+          <div class="glass-card rounded-xl p-6 space-y-4">
+            <h3 class="text-base font-bold text-white flex items-center space-x-2 border-b border-slate-700/70 pb-3">
+              <i class="fa-solid fa-circle-info text-indigo-400"></i>
+              <span>Supported Ingestion Formats &amp; Guardrails</span>
             </h3>
-            <form id="liveTailForm" onsubmit="handleLiveTailStart(event)" class="space-y-3">
-              <div>
-                <label class="block text-xs font-semibold text-slate-400 mb-1">Source Name</label>
-                <input type="text" id="liveSource" placeholder="e.g. hdfs or nasa_http" required class="w-full bg-slate-800 border border-slate-700 rounded p-2 text-sm text-white focus:outline-none focus:border-indigo-500">
+            <ul class="space-y-3 text-xs text-slate-300">
+              <li class="bg-slate-900/60 border border-slate-700/60 rounded-lg p-3">
+                <div class="font-semibold text-indigo-300 mb-1">HDFS Loghub Format</div>
+                <div class="text-slate-400">Parses Loghub timestamps, PIDs, severity levels (`INFO`, `WARN`, `ERROR`), components, and block payloads.</div>
+              </li>
+              <li class="bg-slate-900/60 border border-slate-700/60 rounded-lg p-3">
+                <div class="font-semibold text-indigo-300 mb-1">NASA-HTTP Common Log Format</div>
+                <div class="text-slate-400">Parses host/IP, timestamp, HTTP method/path, and status codes (4xx/5xx error classification).</div>
+              </li>
+              <li class="bg-slate-900/60 border border-slate-700/60 rounded-lg p-3">
+                <div class="font-semibold text-amber-300 mb-1">ZIP &amp; Quarantine Protection</div>
+                <div class="text-slate-400">Safely extracts `.zip` archives (up to 500MB upload limit), rejects path traversal, and isolates malformed/mismatching lines in Quarantine.</div>
+              </li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===============================================================
+           6. QUARANTINE SECTION
+           =============================================================== -->
+      <section id="section-quarantine" class="hidden space-y-6">
+        <div class="glass-card rounded-xl p-6 space-y-4 border border-amber-500/20">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-700 pb-4">
+            <div>
+              <h3 class="text-lg font-bold text-white flex items-center space-x-2">
+                <i class="fa-solid fa-ban text-amber-400"></i>
+                <span>Quarantined / Rejected Lines Locker</span>
+              </h3>
+              <p class="text-xs text-slate-400 mt-0.5">Malformed, oversized, binary, or source-mismatched records isolated from E2 PARSE.</p>
+            </div>
+            <button type="button" onclick="fetchRejectedLines(false)" class="text-xs px-3 py-1.5 bg-slate-800 hover:bg-slate-700 rounded-lg text-indigo-300 border border-slate-700 transition">
+              <i class="fa-solid fa-rotate-right mr-1"></i> Refresh Quarantine
+            </button>
+          </div>
+          <div class="overflow-x-auto">
+            <table class="w-full text-left text-xs text-slate-300">
+              <thead class="uppercase bg-slate-900/90 text-slate-400 border-b border-slate-700">
+                <tr>
+                  <th class="py-2.5 px-3">ID</th>
+                  <th class="py-2.5 px-3">Timestamp</th>
+                  <th class="py-2.5 px-3">Declared Source</th>
+                  <th class="py-2.5 px-3">Quarantine Reason</th>
+                  <th class="py-2.5 px-3">Raw Bytes Preview</th>
+                </tr>
+              </thead>
+              <tbody id="rejectedTableBody" class="divide-y divide-slate-800 font-mono">
+                <tr><td colspan="5" class="py-6 text-center text-slate-500">Click Refresh or open Quarantine to inspect rejected records.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===============================================================
+           7. SYSTEM STATUS SECTION
+           =============================================================== -->
+      <section id="section-system-status" class="hidden space-y-6">
+
+        <!-- 4-ENGINE STATUS CARDS -->
+        <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+          <div class="glass-card rounded-xl p-5 space-y-2 border-t-2 border-emerald-500">
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-bold uppercase tracking-wider text-slate-400">E1 WATCH</span>
+              <span id="sysE1Badge" class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-slate-700/80 text-slate-300 border border-slate-600">STOPPED</span>
+            </div>
+            <div class="text-sm font-semibold text-white">Concurrent File Tailer</div>
+            <div class="text-xs text-slate-400 space-y-1 pt-1">
+              <div>Active Threads: <span id="sysStatThreads" class="text-white font-semibold">0</span></div>
+              <div>Watchers Running: <span id="sysStatWatchers" class="text-white font-semibold">0</span></div>
+              <div>Lines Queued (session): <span id="sysStatEventsProcessed" class="text-indigo-300 font-semibold">0</span></div>
+            </div>
+          </div>
+
+          <div class="glass-card rounded-xl p-5 space-y-2 border-t-2 border-indigo-500">
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-bold uppercase tracking-wider text-slate-400">E2 PARSE</span>
+              <span id="sysE2Badge" class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">ONLINE</span>
+            </div>
+            <div class="text-sm font-semibold text-white">Classifier &amp; Burst Engine</div>
+            <div class="text-xs text-slate-400 space-y-1 pt-1">
+              <div>Ingestion Queue Size: <span id="sysStatQueue" class="text-white font-semibold">0</span> / 10,000</div>
+              <div>Errors &amp; Warnings: <span id="sysStatErrors" class="text-amber-300 font-semibold">0</span></div>
+            </div>
+          </div>
+
+          <div class="glass-card rounded-xl p-5 space-y-2 border-t-2 border-cyan-500">
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-bold uppercase tracking-wider text-slate-400">E3 VAULT</span>
+              <span id="sysE3Badge" class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">ONLINE</span>
+            </div>
+            <div class="text-sm font-semibold text-white">SQLite WAL Persistence</div>
+            <div class="text-xs text-slate-400 space-y-1 pt-1">
+              <div>Stored Events: <span id="sysStatTotalEvents" class="text-white font-semibold">0</span></div>
+              <div>Quarantined Records: <span id="sysStatRejected" class="text-amber-300 font-semibold">0</span></div>
+            </div>
+          </div>
+
+          <div class="glass-card rounded-xl p-5 space-y-2 border-t-2 border-emerald-400">
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-bold uppercase tracking-wider text-slate-400">E4 SIGNAL</span>
+              <span id="sysE4Badge" class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">ONLINE</span>
+            </div>
+            <div class="text-sm font-semibold text-white">Flask API &amp; RBAC Telemetry</div>
+            <div class="text-xs text-slate-400 space-y-1 pt-1">
+              <div>Active Alerts: <span id="sysStatActiveAlerts" class="text-rose-400 font-semibold">0</span></div>
+              <div>Resolved Alerts: <span id="sysStatResolvedAlerts" class="text-emerald-400 font-semibold">0</span></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- PENDING ALERT PERSISTENCE BUFFER METRICS (E2 RELIABILITY MONITOR) -->
+        <div class="glass-card rounded-xl p-6 border border-slate-700">
+          <div class="flex flex-col md:flex-row items-start md:items-center justify-between gap-2 border-b border-slate-700/60 pb-3">
+            <div class="flex items-center space-x-2">
+              <i class="fa-solid fa-shield-virus text-indigo-400"></i>
+              <span class="text-sm font-bold text-white">E2 Pending Alert Persistence Buffers (FIFO Serialization Monitoring)</span>
+            </div>
+            <div class="flex items-center space-x-2">
+              <span id="bufStatusBadge" class="text-xs px-2.5 py-0.5 rounded bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
+                Buffers Synchronized
+              </span>
+              <span class="text-[11px] text-slate-400">Live Polling (every 3s)</span>
+            </div>
+          </div>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-4 pt-4 text-xs">
+            <div class="bg-slate-900/60 rounded-lg p-4 border border-slate-700/50 space-y-1.5">
+              <div class="flex justify-between font-bold text-slate-300">
+                <span>HDFS Alert Buffer</span>
+                <span id="bufHdfsUtil" class="text-indigo-400">0% utilized</span>
               </div>
-              <div>
-                <label class="block text-xs font-semibold text-slate-400 mb-1">Local File Path</label>
-                <input type="text" id="livePath" placeholder="/var/log/apache2/access.log" required class="w-full bg-slate-800 border border-slate-700 rounded p-2 text-sm text-white focus:outline-none focus:border-indigo-500">
+              <div class="text-slate-400">
+                Pending in memory: <span id="bufHdfsPending" class="text-white font-semibold">0</span> / 1,000 capacity
               </div>
-              <div class="flex space-x-2">
-                <button type="submit" class="flex-1 bg-emerald-600 hover:bg-emerald-500 text-white font-medium py-2 rounded-lg text-xs transition">
-                  <i class="fa-solid fa-play mr-1"></i> Start Tailing
-                </button>
-                <button type="button" onclick="handleLiveTailStop()" class="flex-1 bg-rose-600 hover:bg-rose-500 text-white font-medium py-2 rounded-lg text-xs transition">
-                  <i class="fa-solid fa-stop mr-1"></i> Stop Tailing
-                </button>
+              <div class="text-slate-400">
+                Dropped count (buffer overflow): <span id="bufHdfsDropped" class="text-rose-400 font-semibold">0</span>
               </div>
+            </div>
+            <div class="bg-slate-900/60 rounded-lg p-4 border border-slate-700/50 space-y-1.5">
+              <div class="flex justify-between font-bold text-slate-300">
+                <span>NASA-HTTP Alert Buffer</span>
+                <span id="bufNasaUtil" class="text-indigo-400">0% utilized</span>
+              </div>
+              <div class="text-slate-400">
+                Pending in memory: <span id="bufNasaPending" class="text-white font-semibold">0</span> / 1,000 capacity
+              </div>
+              <div class="text-slate-400">
+                Dropped count (buffer overflow): <span id="bufNasaDropped" class="text-rose-400 font-semibold">0</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+      </section>
+
+      <!-- ===============================================================
+           8. ADMINISTRATION SECTION
+           =============================================================== -->
+      <section id="section-administration" class="hidden space-y-6">
+
+        <div id="adminAccessBanner" class="glass-card rounded-xl px-5 py-3.5 text-xs flex items-center justify-between border border-slate-700">
+          <span class="text-slate-300">
+            <i class="fa-solid fa-lock mr-2 text-indigo-400"></i>
+            <span id="adminAccessText">Checking administrator permissions...</span>
+          </span>
+          <span id="adminAccessBadge" class="px-2 py-0.5 rounded bg-slate-700 text-slate-300 font-semibold">NONE</span>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+
+          <!-- ADMIN CONFIGURATION PANEL (W & T) -->
+          <div class="glass-card rounded-xl p-6 space-y-4">
+            <div class="flex items-center justify-between border-b border-slate-700 pb-3">
+              <h3 class="text-base font-bold text-white flex items-center space-x-2">
+                <i class="fa-solid fa-sliders text-indigo-400"></i>
+                <span>Sliding Window Thresholds (Admin)</span>
+              </h3>
+              <span class="text-xs px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300">Config W &amp; T</span>
+            </div>
+            <form id="configForm" onsubmit="handleConfigUpdate(event)" class="space-y-4">
+              <div class="p-3 bg-slate-900/60 rounded-lg space-y-2 border border-slate-700">
+                <div class="text-xs font-bold text-slate-300 uppercase">HDFS Source</div>
+                <div class="grid grid-cols-2 gap-2 text-xs">
+                  <div>
+                    <label class="text-slate-400 block mb-1">Window W (sec)</label>
+                    <input type="number" id="cfg_hdfs_window" value="60" min="1" class="w-full bg-slate-950 border border-slate-700 rounded p-1.5 text-white">
+                  </div>
+                  <div>
+                    <label class="text-slate-400 block mb-1">Threshold T (cnt)</label>
+                    <input type="number" id="cfg_hdfs_threshold" value="5" min="1" class="w-full bg-slate-950 border border-slate-700 rounded p-1.5 text-white">
+                  </div>
+                </div>
+              </div>
+
+              <div class="p-3 bg-slate-900/60 rounded-lg space-y-2 border border-slate-700">
+                <div class="text-xs font-bold text-slate-300 uppercase">NASA-HTTP Source</div>
+                <div class="grid grid-cols-2 gap-2 text-xs">
+                  <div>
+                    <label class="text-slate-400 block mb-1">Window W (sec)</label>
+                    <input type="number" id="cfg_nasa_http_window" value="60" min="1" class="w-full bg-slate-950 border border-slate-700 rounded p-1.5 text-white">
+                  </div>
+                  <div>
+                    <label class="text-slate-400 block mb-1">Threshold T (cnt)</label>
+                    <input type="number" id="cfg_nasa_http_threshold" value="5" min="1" class="w-full bg-slate-950 border border-slate-700 rounded p-1.5 text-white">
+                  </div>
+                </div>
+              </div>
+
+              <button type="submit" class="w-full bg-indigo-600 hover:bg-indigo-500 text-white font-medium py-2.5 rounded-lg text-xs transition">
+                <i class="fa-solid fa-floppy-disk mr-1"></i> Save Thresholds (Admin Only)
+              </button>
             </form>
-            <button onclick="triggerSimulation()" class="w-full bg-slate-800 hover:bg-slate-700 border border-slate-700 text-indigo-300 font-medium py-2 rounded-lg text-xs transition">
-              <i class="fa-solid fa-bolt mr-1 text-amber-400"></i> Trigger Demo Anomaly Burst
-            </button>
+            <div class="text-right">
+              <button onclick="fetchConfigHistory()" class="text-xs text-indigo-400 hover:underline">
+                View Threshold Audit History &rarr;
+              </button>
+            </div>
           </div>
 
-        </div>
+          <!-- USER MANAGEMENT + QUICK SYSTEM RESET -->
+          <div class="space-y-6">
+            <div class="glass-card rounded-xl p-6 space-y-4">
+              <div class="flex items-center justify-between border-b border-slate-700 pb-3">
+                <h3 class="text-base font-bold text-white flex items-center space-x-2">
+                  <i class="fa-solid fa-users-gear text-indigo-400"></i>
+                  <span>User Management (Admin Only)</span>
+                </h3>
+                <button type="button" onclick="fetchUsers()" class="text-xs px-2.5 py-1 bg-slate-800 hover:bg-slate-700 rounded text-indigo-300 border border-slate-700">
+                  <i class="fa-solid fa-rotate-right mr-1"></i> Refresh
+                </button>
+              </div>
 
-      </div>
+              <div id="adminUsersDisabledNotice" class="text-xs text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg p-3">
+                Administrator privileges (`ADMIN` role) are required to view or manage user accounts.
+              </div>
 
-      <!-- RIGHT 1 COLUMN: ADMIN CONFIG + QUARANTINE LOG + USER ROLES -->
-      <div class="space-y-6">
+              <div id="adminUsersContent" class="hidden space-y-4">
+                <form id="userForm" onsubmit="handleCreateUser(event)" class="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                  <input type="text" id="newUsername" placeholder="Username" required class="bg-slate-900 border border-slate-700 rounded p-2 text-white">
+                  <input type="password" id="newPassword" placeholder="Password" class="bg-slate-900 border border-slate-700 rounded p-2 text-white">
+                  <div class="flex gap-2">
+                    <select id="newUserRole" class="flex-1 bg-slate-900 border border-slate-700 rounded p-2 text-white">
+                      <option value="VIEWER">VIEWER</option>
+                      <option value="OPERATOR">OPERATOR</option>
+                      <option value="ADMIN">ADMIN</option>
+                    </select>
+                    <button type="submit" class="px-3 py-2 rounded bg-indigo-600 hover:bg-indigo-500 text-white font-semibold">Save</button>
+                  </div>
+                </form>
 
-        <!-- ADMIN CONFIGURATION PANEL (W & T) -->
-        <div class="glass-card rounded-xl p-6 shadow space-y-4">
-          <div class="flex items-center justify-between border-b border-slate-700 pb-3">
-            <h2 class="text-base font-bold text-white flex items-center space-x-2">
-              <i class="fa-solid fa-sliders text-indigo-400"></i>
-              <span>Sliding Window Thresholds (Admin)</span>
-            </h2>
-            <span class="text-xs px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300">Config W & T</span>
-          </div>
-          <form id="configForm" onsubmit="handleConfigUpdate(event)" class="space-y-4">
-            <div class="p-3 bg-slate-800/50 rounded-lg space-y-2 border border-slate-700">
-              <div class="text-xs font-bold text-slate-300 uppercase">HDFS Source</div>
-              <div class="grid grid-cols-2 gap-2 text-xs">
-                <div>
-                  <label class="text-slate-400 block mb-1">Window W (sec)</label>
-                  <input type="number" id="cfg_hdfs_window" value="60" min="1" class="w-full bg-slate-900 border border-slate-700 rounded p-1.5 text-white">
-                </div>
-                <div>
-                  <label class="text-slate-400 block mb-1">Threshold T (cnt)</label>
-                  <input type="number" id="cfg_hdfs_threshold" value="5" min="1" class="w-full bg-slate-900 border border-slate-700 rounded p-1.5 text-white">
+                <div class="overflow-x-auto max-h-52 overflow-y-auto">
+                  <table class="w-full text-left text-xs text-slate-300">
+                    <thead class="uppercase bg-slate-900/90 text-slate-400 border-b border-slate-700">
+                      <tr>
+                        <th class="py-2 px-3">ID</th>
+                        <th class="py-2 px-3">Username</th>
+                        <th class="py-2 px-3">Role</th>
+                        <th class="py-2 px-3">Updated</th>
+                      </tr>
+                    </thead>
+                    <tbody id="usersTableBody" class="divide-y divide-slate-800">
+                      <tr><td colspan="4" class="py-4 text-center text-slate-500">No users loaded.</td></tr>
+                    </tbody>
+                  </table>
                 </div>
               </div>
             </div>
 
-            <div class="p-3 bg-slate-800/50 rounded-lg space-y-2 border border-slate-700">
-              <div class="text-xs font-bold text-slate-300 uppercase">NASA-HTTP Source</div>
-              <div class="grid grid-cols-2 gap-2 text-xs">
-                <div>
-                  <label class="text-slate-400 block mb-1">Window W (sec)</label>
-                  <input type="number" id="cfg_nasa_http_window" value="60" min="1" class="w-full bg-slate-900 border border-slate-700 rounded p-1.5 text-white">
-                </div>
-                <div>
-                  <label class="text-slate-400 block mb-1">Threshold T (cnt)</label>
-                  <input type="number" id="cfg_nasa_http_threshold" value="5" min="1" class="w-full bg-slate-900 border border-slate-700 rounded p-1.5 text-white">
-                </div>
+            <!-- QUICK SYSTEM RESET -->
+            <div class="glass-card rounded-xl p-5 flex items-center justify-between border border-rose-500/20">
+              <div>
+                <div class="text-sm font-bold text-white">Reset Database &amp; State</div>
+                <div class="text-xs text-slate-400">Clear events and active alerts (Admin Only)</div>
               </div>
+              <button id="resetDbBtn" onclick="handleReset()" class="px-3.5 py-2 rounded-lg bg-rose-600/80 hover:bg-rose-500 text-white text-xs font-semibold transition">
+                <i class="fa-solid fa-trash-can mr-1"></i> Reset
+              </button>
             </div>
-
-            <button type="submit" class="w-full bg-indigo-600 hover:bg-indigo-500 text-white font-medium py-2 rounded-lg text-xs transition">
-              <i class="fa-solid fa-floppy-disk mr-1"></i> Save Thresholds (Admin Only)
-            </button>
-          </form>
-          <div class="text-right">
-            <button onclick="fetchConfigHistory()" class="text-xs text-indigo-400 hover:underline">
-              View Threshold Audit History &rarr;
-            </button>
           </div>
+
         </div>
+      </section>
 
-        <!-- QUICK SYSTEM RESET -->
-        <div class="glass-card rounded-xl p-5 shadow flex items-center justify-between">
-          <div>
-            <div class="text-sm font-bold text-white">Reset Database & State</div>
-            <div class="text-xs text-slate-400">Clear events and active alerts</div>
-          </div>
-          <button onclick="handleReset()" class="px-3 py-1.5 rounded bg-slate-700 hover:bg-slate-600 text-slate-200 text-xs font-semibold">
-            <i class="fa-solid fa-trash-can mr-1"></i> Reset
-          </button>
-        </div>
-
-      </div>
-
-    </div>
-
-    <!-- CLASSIFIED LOG EVENTS TABLE -->
-    <div class="glass-card rounded-xl p-6 shadow space-y-4">
-      <div class="flex flex-col md:flex-row items-start md:items-center justify-between gap-4 border-b border-slate-700 pb-4">
-        <h2 class="text-lg font-bold text-white flex items-center space-x-2">
-          <i class="fa-solid fa-list-check text-indigo-400"></i>
-          <span>Classified Log Stream</span>
-        </h2>
-        <div class="flex flex-wrap items-center gap-3">
-          <select id="filterSource" onchange="fetchEvents()" class="bg-slate-800 border border-slate-700 rounded p-2 text-xs text-white">
-            <option value="">All Sources</option>
-            <option value="HDFS">HDFS</option>
-            <option value="NASA-HTTP">NASA-HTTP</option>
-          </select>
-          <select id="filterLevel" onchange="fetchEvents()" class="bg-slate-800 border border-slate-700 rounded p-2 text-xs text-white">
-            <option value="">All Levels</option>
-            <option value="INFO">INFO</option>
-            <option value="WARN">WARN</option>
-            <option value="ERROR">ERROR</option>
-          </select>
-          <button onclick="fetchEvents()" class="px-3 py-2 bg-indigo-600 hover:bg-indigo-500 rounded text-xs font-semibold text-white">
-            <i class="fa-solid fa-rotate-right mr-1"></i> Refresh
-          </button>
-        </div>
-      </div>
-
-      <div class="overflow-x-auto">
-        <table class="w-full text-left text-xs text-slate-300">
-          <thead class="uppercase bg-slate-800/80 text-slate-400 border-b border-slate-700">
-            <tr>
-              <th class="py-3 px-4">ID</th>
-              <th class="py-3 px-4">Timestamp</th>
-              <th class="py-3 px-4">Source</th>
-              <th class="py-3 px-4">Level</th>
-              <th class="py-3 px-4">Host / Component</th>
-              <th class="py-3 px-4">Raw Classified Message</th>
-            </tr>
-          </thead>
-          <tbody id="eventsTableBody" class="divide-y divide-slate-800">
-            <tr>
-              <td colspan="6" class="py-8 text-center text-slate-500">No events ingested yet.</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
-
+    </main>
   </div>
 
-  <!-- REJECTED LINES MODAL -->
+  <!-- COMPATIBILITY QUARANTINE MODAL SHELL (Preserved if toggled programmatically) -->
   <div id="rejectedModal" class="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 hidden flex items-center justify-center p-4">
-    <div class="glass-card rounded-2xl max-w-4xl w-full p-6 shadow-2xl space-y-4 border border-purple-500/30 max-h-[80vh] flex flex-col">
+    <div class="glass-card rounded-2xl max-w-4xl w-full p-6 shadow-2xl space-y-4 border border-amber-500/30">
       <div class="flex items-center justify-between border-b border-slate-700 pb-3">
         <h3 class="text-lg font-bold text-white flex items-center space-x-2">
-          <i class="fa-solid fa-ban text-purple-400"></i>
-          <span>Quarantined / Rejected Lines Log</span>
+          <i class="fa-solid fa-ban text-amber-400"></i>
+          <span>Quarantine Locker Shortcut</span>
         </h3>
         <button onclick="toggleRejectedModal()" class="text-slate-400 hover:text-white">&times;</button>
       </div>
-      <div class="overflow-y-auto flex-1">
-        <table class="w-full text-left text-xs text-slate-300">
-          <thead class="uppercase bg-slate-800 text-slate-400 border-b border-slate-700 sticky top-0">
-            <tr>
-              <th class="py-2.5 px-3">ID</th>
-              <th class="py-2.5 px-3">Timestamp</th>
-              <th class="py-2.5 px-3">Declared Source</th>
-              <th class="py-2.5 px-3">Quarantine Reason</th>
-              <th class="py-2.5 px-3">Raw Bytes Preview</th>
-            </tr>
-          </thead>
-          <tbody id="rejectedTableBody" class="divide-y divide-slate-800 font-mono">
-            <tr><td colspan="5" class="py-6 text-center text-slate-500">Loading...</td></tr>
-          </tbody>
-        </table>
-      </div>
+      <div class="text-xs text-slate-300">Quarantined records are displayed in the Quarantine section.</div>
     </div>
   </div>
 
@@ -445,6 +865,119 @@
   <script>
     let timelineChart = null;
     let currentUser = null;
+    let activeSection = 'overview';
+
+    const SECTIONS = [
+      'overview',
+      'live-monitoring',
+      'events',
+      'alerts',
+      'ingestion',
+      'quarantine',
+      'system-status',
+      'administration',
+    ];
+
+    const SECTION_META = {
+      'overview': {
+        title: 'Security Operations Overview',
+        subtitle: 'Real-time classified stream metrics, anomaly bursts, and engine telemetry.',
+      },
+      'live-monitoring': {
+        title: 'Live File Monitoring',
+        subtitle: 'Manage concurrent E1 WATCH live file tailers and inspect per-source status.',
+      },
+      'events': {
+        title: 'Classified Events Stream',
+        subtitle: 'Search and filter parsed HDFS and NASA-HTTP log events.',
+      },
+      'alerts': {
+        title: 'Sliding-Window Anomaly Alerts',
+        subtitle: 'Inspect active and resolved burst detections and resolution audit trails.',
+      },
+      'ingestion': {
+        title: 'Log File & ZIP Ingestion',
+        subtitle: 'Upload .log, .txt, or .zip archives for deterministic parsing and classification.',
+      },
+      'quarantine': {
+        title: 'Quarantine Locker',
+        subtitle: 'Review rejected, malformed, oversized, binary, or mismatched records.',
+      },
+      'system-status': {
+        title: 'System & Engine Status',
+        subtitle: 'E1 WATCH, E2 PARSE, E3 VAULT, E4 SIGNAL health and FIFO alert buffer metrics.',
+      },
+      'administration': {
+        title: 'Administration & RBAC',
+        subtitle: 'Configure W & T thresholds, audit logs, users, and system state (Admin Only).',
+      },
+    };
+
+    function openSidebar() {
+      const sidebar = document.getElementById('appSidebar');
+      const backdrop = document.getElementById('sidebarBackdrop');
+      if (sidebar) sidebar.classList.remove('-translate-x-full');
+      if (backdrop) backdrop.classList.remove('hidden');
+    }
+
+    function closeSidebar() {
+      const sidebar = document.getElementById('appSidebar');
+      const backdrop = document.getElementById('sidebarBackdrop');
+      if (sidebar) sidebar.classList.add('-translate-x-full');
+      if (backdrop) backdrop.classList.add('hidden');
+    }
+
+    function toggleSidebar() {
+      const sidebar = document.getElementById('appSidebar');
+      if (!sidebar) return;
+      if (sidebar.classList.contains('-translate-x-full')) {
+        openSidebar();
+      } else {
+        closeSidebar();
+      }
+    }
+
+    // Client-side SPA section switcher: toggles visibility without reloading the page
+    // so the authenticated session, Chart.js instance, and 3s telemetry polling stay alive.
+    function navigateTo(sectionId) {
+      if (!SECTIONS.includes(sectionId)) return;
+      activeSection = sectionId;
+
+      for (const key of SECTIONS) {
+        const panel = document.getElementById(`section-${key}`);
+        const navBtn = document.getElementById(`nav-${key}`);
+        if (panel) {
+          if (key === sectionId) {
+            panel.classList.remove('hidden');
+          } else {
+            panel.classList.add('hidden');
+          }
+        }
+        if (navBtn) {
+          if (key === sectionId) {
+            navBtn.classList.add('nav-item-active');
+          } else {
+            navBtn.classList.remove('nav-item-active');
+          }
+        }
+      }
+
+      const meta = SECTION_META[sectionId] || SECTION_META['overview'];
+      const titleEl = document.getElementById('currentSectionTitle');
+      const subEl = document.getElementById('currentSectionSubtitle');
+      if (titleEl) titleEl.textContent = meta.title;
+      if (subEl) subEl.textContent = meta.subtitle;
+
+      closeSidebar();
+
+      if (sectionId === 'overview' && timelineChart && typeof timelineChart.resize === 'function') {
+        timelineChart.resize();
+      } else if (sectionId === 'quarantine') {
+        fetchRejectedLines(false);
+      } else if (sectionId === 'administration' && currentUser && currentUser.role === 'ADMIN') {
+        fetchUsers();
+      }
+    }
 
     // Initialize Chart.js
     function initChart() {
@@ -486,17 +1019,48 @@
       });
     }
 
+    function applyAdminUiState(user) {
+      const isAdmin = !!(user && user.role === 'ADMIN');
+      const configBtn = document.querySelector('#configForm button[type="submit"]');
+      const resetBtn = document.getElementById('resetDbBtn');
+      const bannerText = document.getElementById('adminAccessText');
+      const bannerBadge = document.getElementById('adminAccessBadge');
+      const usersNotice = document.getElementById('adminUsersDisabledNotice');
+      const usersContent = document.getElementById('adminUsersContent');
+
+      if (isAdmin) {
+        if (configBtn) { configBtn.disabled = false; configBtn.classList.remove('opacity-50', 'cursor-not-allowed'); }
+        if (resetBtn) { resetBtn.disabled = false; resetBtn.classList.remove('opacity-50', 'cursor-not-allowed'); }
+        if (bannerText) bannerText.textContent = 'Administrator access verified. Threshold configuration, user management, and database reset are unlocked.';
+        if (bannerBadge) {
+          bannerBadge.textContent = 'ADMIN';
+          bannerBadge.className = 'px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 font-semibold';
+        }
+        if (usersNotice) usersNotice.classList.add('hidden');
+        if (usersContent) usersContent.classList.remove('hidden');
+      } else {
+        if (configBtn) { configBtn.disabled = true; configBtn.classList.add('opacity-50', 'cursor-not-allowed'); }
+        if (resetBtn) { resetBtn.disabled = true; resetBtn.classList.add('opacity-50', 'cursor-not-allowed'); }
+        if (bannerText) bannerText.textContent = 'Read-only view. Signed-in user does not hold ADMIN privileges; modifying thresholds, users, or resetting state requires ADMIN.';
+        if (bannerBadge) {
+          bannerBadge.textContent = user ? user.role : 'NONE';
+          bannerBadge.className = 'px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30 font-semibold';
+        }
+        if (usersNotice) usersNotice.classList.remove('hidden');
+        if (usersContent) usersContent.classList.add('hidden');
+      }
+    }
+
     async function checkAuth() {
       try {
         const res = await fetch('/api/me', { credentials: 'same-origin' });
         const data = await res.json();
-        const configBtn = document.querySelector('#configForm button[type="submit"]');
 
         if (!res.ok || !data.authenticated || !data.user) {
           currentUser = null;
           document.getElementById('usernameBadge').textContent = 'Guest (Unauthenticated)';
           document.getElementById('roleBadge').textContent = 'NONE';
-          if (configBtn) { configBtn.disabled = true; configBtn.classList.add('opacity-50', 'cursor-not-allowed'); }
+          applyAdminUiState(null);
           window.location.replace('/static/login/index.html');
           return;
         }
@@ -504,21 +1068,132 @@
         currentUser = data.user;
         document.getElementById('usernameBadge').textContent = currentUser.username;
         document.getElementById('roleBadge').textContent = currentUser.role;
-
-        if (currentUser.role === 'ADMIN') {
-          if (configBtn) { configBtn.disabled = false; configBtn.classList.remove('opacity-50', 'cursor-not-allowed'); }
-        } else {
-          if (configBtn) { configBtn.disabled = true; configBtn.classList.add('opacity-50', 'cursor-not-allowed'); }
-        }
+        applyAdminUiState(currentUser);
         fetchAlerts();
+        if (currentUser.role === 'ADMIN') {
+          fetchUsers();
+        }
       } catch (e) {
         console.error('Auth check error:', e);
       }
     }
 
+    function setBadgeVisual(el, state, label) {
+      if (!el) return;
+      if (state === 'ACTIVE' || state === 'ONLINE') {
+        el.className = 'text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30';
+      } else if (state === 'ERROR') {
+        el.className = 'text-[11px] font-bold px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-400 border border-rose-500/30';
+      } else if (state === 'WARNING') {
+        el.className = 'text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30';
+      } else {
+        el.className = 'text-[11px] font-bold px-2 py-0.5 rounded-full bg-slate-700/80 text-slate-300 border border-slate-600';
+      }
+      if (label !== undefined) el.textContent = label;
+    }
+
+    function renderLiveTailStatus(liveTail, fetchError = false) {
+      const badge = document.getElementById('liveTailStatusBadge');
+      const dot = document.getElementById('liveTailStatusDot');
+      const text = document.getElementById('liveTailStatusText');
+      const panel = document.getElementById('liveTailStatusPanel');
+      const topDot = document.getElementById('topLiveDot');
+      const topText = document.getElementById('topLiveText');
+      const navDot = document.getElementById('navLiveStatusDot');
+      const ovPill = document.getElementById('overviewLiveTailPill');
+      const sysE1Badge = document.getElementById('sysE1Badge');
+      const sysWatchers = document.getElementById('sysStatWatchers');
+      if (!badge || !dot || !text || !panel) return;
+
+      if (fetchError || !liveTail) {
+        badge.className = 'inline-flex items-center gap-1.5 text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-rose-500/20 text-rose-400 border border-rose-500/30';
+        dot.className = 'w-2 h-2 rounded-full bg-rose-400';
+        text.textContent = 'ERROR';
+        panel.innerHTML = '<div class="text-rose-400">Unable to verify live watcher status from backend.</div>';
+        if (topDot) topDot.className = 'w-2 h-2 rounded-full bg-rose-400';
+        if (topText) { topText.textContent = 'ERROR'; topText.className = 'font-semibold text-rose-400'; }
+        if (navDot) navDot.className = 'w-2 h-2 rounded-full bg-rose-400';
+        setBadgeVisual(ovPill, 'ERROR', 'ERROR');
+        setBadgeVisual(sysE1Badge, 'ERROR', 'ERROR');
+        if (sysWatchers) sysWatchers.textContent = '0';
+        return;
+      }
+
+      const status = liveTail.status || 'STOPPED';
+      const watchers = Array.isArray(liveTail.watchers) ? liveTail.watchers : [];
+      if (sysWatchers) sysWatchers.textContent = String(liveTail.active_count != null ? liveTail.active_count : watchers.length);
+
+      if (status === 'ACTIVE') {
+        badge.className = 'inline-flex items-center gap-1.5 text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30';
+        dot.className = 'w-2 h-2 rounded-full bg-emerald-400 animate-pulse';
+        text.textContent = 'ACTIVE';
+        if (topDot) topDot.className = 'w-2 h-2 rounded-full bg-emerald-400 animate-pulse';
+        if (topText) { topText.textContent = 'ACTIVE'; topText.className = 'font-semibold text-emerald-400'; }
+        if (navDot) navDot.className = 'w-2 h-2 rounded-full bg-emerald-400 animate-pulse';
+        setBadgeVisual(ovPill, 'ACTIVE', `ACTIVE (${watchers.length})`);
+        setBadgeVisual(sysE1Badge, 'ACTIVE', 'ACTIVE');
+      } else if (status === 'ERROR') {
+        badge.className = 'inline-flex items-center gap-1.5 text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-rose-500/20 text-rose-400 border border-rose-500/30';
+        dot.className = 'w-2 h-2 rounded-full bg-rose-400';
+        text.textContent = 'ERROR';
+        if (topDot) topDot.className = 'w-2 h-2 rounded-full bg-rose-400';
+        if (topText) { topText.textContent = 'ERROR'; topText.className = 'font-semibold text-rose-400'; }
+        if (navDot) navDot.className = 'w-2 h-2 rounded-full bg-rose-400';
+        setBadgeVisual(ovPill, 'ERROR', 'ERROR');
+        setBadgeVisual(sysE1Badge, 'ERROR', 'ERROR');
+      } else {
+        badge.className = 'inline-flex items-center gap-1.5 text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-slate-700/80 text-slate-300 border border-slate-600';
+        dot.className = 'w-2 h-2 rounded-full bg-slate-400';
+        text.textContent = 'STOPPED';
+        if (topDot) topDot.className = 'w-2 h-2 rounded-full bg-slate-400';
+        if (topText) { topText.textContent = 'STOPPED'; topText.className = 'font-semibold text-slate-300'; }
+        if (navDot) navDot.className = 'w-2 h-2 rounded-full bg-slate-400';
+        setBadgeVisual(ovPill, 'STOPPED', 'STOPPED');
+        setBadgeVisual(sysE1Badge, 'STOPPED', 'STOPPED');
+      }
+
+      if (watchers.length === 0) {
+        panel.innerHTML = '<div>No active file watchers running.</div>';
+        return;
+      }
+
+      panel.innerHTML = watchers.map(w => {
+        const wStatus = w.status || 'STOPPED';
+        const pillClass = wStatus === 'ACTIVE'
+          ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30'
+          : (wStatus === 'ERROR'
+            ? 'bg-rose-500/20 text-rose-400 border-rose-500/30'
+            : 'bg-slate-700 text-slate-300 border-slate-600');
+        return `
+          <div class="flex flex-col gap-1 bg-slate-900/50 rounded px-2.5 py-2 border border-slate-700/60">
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-semibold text-slate-200">Source: <span class="text-indigo-300">${escapeHtml(w.source)}</span></span>
+              <div class="flex items-center gap-2">
+                <span class="text-[10px] font-bold px-1.5 py-0.5 rounded border ${pillClass}">${escapeHtml(wStatus)}</span>
+                <button type="button" class="stop-watcher-btn px-2 py-0.5 rounded bg-rose-600/80 hover:bg-rose-500 text-white text-[10px] font-semibold transition" data-source="${escapeHtml(w.source)}" data-path="${escapeHtml(w.file_path)}">Stop</button>
+              </div>
+            </div>
+            <div class="font-mono text-[11px] text-slate-400 truncate" title="${escapeHtml(w.file_path)}">${escapeHtml(w.file_path)}</div>
+            ${w.error ? `<div class="text-[11px] text-rose-400">${escapeHtml(w.error)}</div>` : ''}
+          </div>
+        `;
+      }).join('');
+
+      panel.querySelectorAll('.stop-watcher-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          stopSpecificWatcher(btn.getAttribute('data-source'), btn.getAttribute('data-path'));
+        });
+      });
+    }
+
     async function fetchStats() {
       try {
         const res = await fetch('/api/stats');
+        if (!res.ok) {
+          renderLiveTailStatus(null, true);
+          setBadgeVisual(document.getElementById('sysE4Badge'), 'ERROR', 'ERROR');
+          return;
+        }
         const data = await res.json();
         document.getElementById('statTotalEvents').textContent = data.total_events.toLocaleString();
         document.getElementById('statHdfs').textContent = (data.hdfs_events || 0).toLocaleString();
@@ -531,6 +1206,20 @@
         document.getElementById('statRejected').textContent = data.rejected_lines.toLocaleString();
         document.getElementById('statThreads').textContent = data.active_threads;
         document.getElementById('statQueue').textContent = data.queue_size;
+        renderLiveTailStatus(data.live_tail, false);
+
+        // Sidebar count pills & System Status mirror elements
+        document.getElementById('navEventsCount').textContent = data.total_events.toLocaleString();
+        document.getElementById('navAlertsCount').textContent = data.active_alerts.toLocaleString();
+        document.getElementById('navQuarantineCount').textContent = data.rejected_lines.toLocaleString();
+        document.getElementById('sysStatThreads').textContent = data.active_threads;
+        document.getElementById('sysStatEventsProcessed').textContent = (data.events_processed || 0).toLocaleString();
+        document.getElementById('sysStatQueue').textContent = data.queue_size;
+        document.getElementById('sysStatErrors').textContent = data.errors.toLocaleString();
+        document.getElementById('sysStatTotalEvents').textContent = data.total_events.toLocaleString();
+        document.getElementById('sysStatRejected').textContent = data.rejected_lines.toLocaleString();
+        document.getElementById('sysStatActiveAlerts').textContent = data.active_alerts.toLocaleString();
+        document.getElementById('sysStatResolvedAlerts').textContent = (data.resolved_alerts || 0).toLocaleString();
 
         // Pending Alert Persistence Buffers
         const buf = data.alert_buffer_metrics || {};
@@ -550,17 +1239,34 @@
         const hasDropped = (buf.hdfs && buf.hdfs.has_dropped_alerts) || (buf.nasa_http && buf.nasa_http.has_dropped_alerts);
 
         const badge = document.getElementById('bufStatusBadge');
+        const sysE2 = document.getElementById('sysE2Badge');
+        const sysDot = document.getElementById('navSystemDot');
         if (hasDropped) {
           badge.className = 'text-xs px-2.5 py-0.5 rounded bg-rose-500/20 text-rose-400 border border-rose-500/30';
           badge.textContent = 'Alerts Dropped (Backpressure Limit)';
+          setBadgeVisual(sysE2, 'ERROR', 'ERROR');
+          if (sysDot) sysDot.className = 'w-2 h-2 rounded-full bg-rose-400';
         } else if (hdfsHasPending || nasaHasPending) {
           badge.className = 'text-xs px-2.5 py-0.5 rounded bg-amber-500/20 text-amber-400 border border-amber-500/30 animate-pulse';
           badge.textContent = 'Persisting Buffered Alerts...';
+          setBadgeVisual(sysE2, 'WARNING', 'WARNING');
+          if (sysDot) sysDot.className = 'w-2 h-2 rounded-full bg-amber-400';
         } else {
           badge.className = 'text-xs px-2.5 py-0.5 rounded bg-emerald-500/20 text-emerald-400 border border-emerald-500/30';
           badge.textContent = 'Buffers Synchronized (0 Pending)';
+          setBadgeVisual(sysE2, 'ONLINE', 'ONLINE');
+          if (sysDot) sysDot.className = (data.live_tail && data.live_tail.status === 'ERROR')
+            ? 'w-2 h-2 rounded-full bg-rose-400'
+            : 'w-2 h-2 rounded-full bg-emerald-400';
         }
-      } catch (e) { console.error('Fetch stats error:', e); }
+
+        setBadgeVisual(document.getElementById('sysE3Badge'), 'ONLINE', 'ONLINE');
+        setBadgeVisual(document.getElementById('sysE4Badge'), 'ONLINE', 'ONLINE');
+      } catch (e) {
+        console.error('Fetch stats error:', e);
+        renderLiveTailStatus(null, true);
+        setBadgeVisual(document.getElementById('sysE4Badge'), 'ERROR', 'ERROR');
+      }
     }
 
     async function fetchChart() {
@@ -583,8 +1289,11 @@
         const res = await fetch(url);
         const data = await res.json();
         const tbody = document.getElementById('alertsTableBody');
+        const recentBox = document.getElementById('overviewRecentAlerts');
+
         if (!data.alerts || data.alerts.length === 0) {
           tbody.innerHTML = '<tr><td colspan="7" class="py-6 text-center text-slate-500">No anomaly alerts recorded yet.</td></tr>';
+          if (recentBox) recentBox.innerHTML = '<div class="text-slate-500">No active anomaly alerts.</div>';
           return;
         }
 
@@ -608,9 +1317,21 @@
             </td>
           </tr>
         `).join('');
+
+        if (recentBox) {
+          recentBox.innerHTML = data.alerts.slice(0, 3).map(a => `
+            <div class="flex items-center justify-between bg-slate-900/50 border border-slate-800 rounded px-2.5 py-1.5">
+              <span class="truncate text-slate-200 font-medium">${escapeHtml(a.source)}: ${escapeHtml(a.alert_type)}</span>
+              <span class="ml-2 shrink-0 text-[10px] font-bold px-1.5 py-0.5 rounded ${a.status === 'ACTIVE' ? 'bg-rose-500/20 text-rose-400' : 'bg-emerald-500/20 text-emerald-400'}">${escapeHtml(a.status)}</span>
+            </div>
+          `).join('');
+        }
       } catch (e) { console.error('Fetch alerts error:', e); }
     }
 
+    // Concurrency & race-condition guards for Classified Events polling:
+    // - `eventsFetchInFlight` skips overlapping auto-refresh ticks if the backend is slow.
+    // - `eventsRequestSeq` ensures older out-of-order responses never overwrite newer filter results.
     let eventsFetchInFlight = false;
     let eventsRequestSeq = 0;
 
@@ -626,9 +1347,18 @@
         const data = await res.json();
         if (reqId !== eventsRequestSeq) return;
         const tbody = document.getElementById('eventsTableBody');
+        const metaEl = document.getElementById('eventsTotalMeta');
+        const recentEventsEl = document.getElementById('overviewRecentEvents');
+
         if (!data.events || data.events.length === 0) {
           tbody.innerHTML = '<tr><td colspan="6" class="py-8 text-center text-slate-500">No classified events found.</td></tr>';
+          if (metaEl) metaEl.textContent = 'No classified events matching current filter.';
+          if (recentEventsEl) recentEventsEl.innerHTML = '<div class="text-slate-500">No events ingested yet.</div>';
           return;
+        }
+        if (metaEl) {
+          const total = data.total != null ? data.total.toLocaleString() : data.events.length;
+          metaEl.textContent = `Showing latest ${data.events.length} of ${total} matching classified events.`;
         }
         tbody.innerHTML = data.events.map(e => `
           <tr>
@@ -644,6 +1374,15 @@
             <td class="py-2.5 px-4 font-mono text-slate-200 truncate max-w-md">${escapeHtml(e.raw_message)}</td>
           </tr>
         `).join('');
+
+        if (recentEventsEl) {
+          recentEventsEl.innerHTML = data.events.slice(0, 3).map(e => `
+            <div class="bg-slate-900/50 border border-slate-800 rounded px-2.5 py-1.5 flex items-center justify-between gap-2">
+              <span class="font-mono truncate text-slate-300">${escapeHtml(e.raw_message)}</span>
+              <span class="shrink-0 text-[10px] font-bold px-1.5 py-0.5 rounded ${e.log_level === 'ERROR' ? 'bg-rose-500/20 text-rose-400' : e.log_level === 'WARN' ? 'bg-amber-500/20 text-amber-300' : 'bg-slate-700 text-slate-300'}">${escapeHtml(e.log_level)}</span>
+            </div>
+          `).join('');
+        }
       } catch (e) {
         console.error('Fetch events error:', e);
       } finally {
@@ -664,6 +1403,54 @@
           if (data.config.nasa_http_threshold) document.getElementById('cfg_nasa_http_threshold').value = data.config.nasa_http_threshold;
         }
       } catch (e) { console.error('Fetch config error:', e); }
+    }
+
+    async function fetchUsers() {
+      if (!currentUser || currentUser.role !== 'ADMIN') return;
+      try {
+        const res = await fetch('/api/users');
+        if (!res.ok) return;
+        const data = await res.json();
+        const tbody = document.getElementById('usersTableBody');
+        if (!tbody) return;
+        if (!Array.isArray(data.users) || data.users.length === 0) {
+          tbody.innerHTML = '<tr><td colspan="4" class="py-4 text-center text-slate-500">No users found.</td></tr>';
+          return;
+        }
+        tbody.innerHTML = data.users.map(u => `
+          <tr>
+            <td class="py-2 px-3 text-slate-500">#${u.user_id}</td>
+            <td class="py-2 px-3 font-semibold text-white">${escapeHtml(u.username)}</td>
+            <td class="py-2 px-3">
+              <span class="px-2 py-0.5 rounded text-[10px] font-bold bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">${escapeHtml(u.role)}</span>
+            </td>
+            <td class="py-2 px-3 text-slate-400 font-mono">${escapeHtml(u.updated_at || '-')}</td>
+          </tr>
+        `).join('');
+      } catch (e) { console.error('Fetch users error:', e); }
+    }
+
+    async function handleCreateUser(e) {
+      e.preventDefault();
+      const username = document.getElementById('newUsername').value.trim();
+      const password = document.getElementById('newPassword').value;
+      const role = document.getElementById('newUserRole').value;
+      try {
+        const res = await fetch('/api/users', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username, password, role })
+        });
+        const data = await res.json();
+        if (res.ok) {
+          alert(`Saved user '${data.username}' (${data.role}).`);
+          document.getElementById('newUsername').value = '';
+          document.getElementById('newPassword').value = '';
+          fetchUsers();
+        } else {
+          alert('Error: ' + (data.error || 'Failed to save user'));
+        }
+      } catch (err) { alert('User save failed: ' + err); }
     }
 
     async function resolveAlert(alertId) {
@@ -716,19 +1503,26 @@
       } catch (err) { alert('Start live tail failed: ' + err); }
     }
 
-    async function handleLiveTailStop() {
-      const source = document.getElementById('liveSource').value;
+    async function stopSpecificWatcher(source, file_path) {
       if (!source) return alert('Enter source name');
       try {
+        const payload = file_path ? { source, file_path } : { source };
         const res = await fetch('/api/ingest/live/stop', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ source })
+          body: JSON.stringify(payload)
         });
         const data = await res.json();
         alert(data.message || data.error);
         fetchStats();
       } catch (err) { alert('Stop live tail failed: ' + err); }
+    }
+
+    async function handleLiveTailStop() {
+      const source = document.getElementById('liveSource').value.trim();
+      const file_path = document.getElementById('livePath').value.trim();
+      if (!source) return alert('Enter source name');
+      await stopSpecificWatcher(source, file_path || null);
     }
 
     async function triggerSimulation() {
@@ -772,7 +1566,7 @@
       }
     }
 
-    async function fetchRejectedLines() {
+    async function fetchRejectedLines(switchToSection = false) {
       try {
         const res = await fetch('/api/rejected');
         const data = await res.json();
@@ -782,7 +1576,7 @@
         } else {
           tbody.innerHTML = data.rejected.map(r => `
             <tr>
-              <td class="py-2 px-3 text-purple-400">#${r.rejected_id}</td>
+              <td class="py-2 px-3 text-amber-300">#${r.rejected_id}</td>
               <td class="py-2 px-3">${r.timestamp}</td>
               <td class="py-2 px-3 font-bold">${r.source}</td>
               <td class="py-2 px-3 text-rose-400 font-semibold">${escapeHtml(r.reason)}</td>
@@ -790,7 +1584,9 @@
             </tr>
           `).join('');
         }
-        toggleRejectedModal();
+        if (switchToSection && activeSection !== 'quarantine') {
+          navigateTo('quarantine');
+        }
       } catch (e) { alert('Error loading rejected lines: ' + e); }
     }
 
@@ -821,6 +1617,10 @@
       try {
         const res = await fetch('/api/config/history');
         const data = await res.json();
+        if (!res.ok) {
+          alert('Error: ' + (data.error || 'Admin access required'));
+          return;
+        }
         document.getElementById('historyModalTitle').textContent = 'Threshold (W & T) Config Change Audit Log';
         const tbody = document.getElementById('historyTableBody');
         if (!data.history || data.history.length === 0) {
@@ -842,7 +1642,12 @@
 
     async function handleReset() {
       if (!confirm('Are you sure you want to reset events and alerts database?')) return;
-      await fetch('/api/reset', { method: 'POST' });
+      const res = await fetch('/api/reset', { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) {
+        alert('Error: ' + (data.error || 'Admin access required'));
+        return;
+      }
       alert('Database cleared!');
       fetchStats();
       fetchAlerts();
@@ -850,17 +1655,26 @@
       fetchChart();
     }
 
-    function toggleRejectedModal() { document.getElementById('rejectedModal').classList.toggle('hidden'); }
+    function toggleRejectedModal() {
+      if (activeSection === 'quarantine') {
+        navigateTo('overview');
+      } else {
+        navigateTo('quarantine');
+      }
+    }
     function toggleHistoryModal() { document.getElementById('historyModal').classList.toggle('hidden'); }
 
+    // Sanitize untrusted log lines, filenames, and error messages before inserting into innerHTML (XSS defense).
     function escapeHtml(str) {
       if (!str) return '';
       return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#039;");
     }
 
-    // Auto Refresh Loop
+    // Initial load + single 3-second telemetry polling loop (keeps Overview, Live Tailers,
+    // Alerts, Events, and System Status synchronized with Flask without manual reloads).
     window.addEventListener('DOMContentLoaded', () => {
       initChart();
+      navigateTo('overview');
       checkAuth();
       fetchStats();
       fetchChart();

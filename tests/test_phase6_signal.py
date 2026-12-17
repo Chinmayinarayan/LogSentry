@@ -674,3 +674,168 @@ def test_simulate_auth_failure_uses_current_timestamps_and_triggers_alert(client
     assert len(alerts) >= 1
     assert alerts[0]["source"] == "HDFS"
     assert alerts[0]["alert_type"] == "HDFS_ANOMALY_BURST"
+
+
+def test_live_tail_status_api_and_dashboard_indicator(client):
+    """Verify /api/stats, /api/ingest/live/status, and dashboard UI reflect actual watcher state."""
+    import tempfile
+    import time
+
+    tailer.stop_all_watchers()
+
+    # 1. Dashboard renders Live File Tailing Status Indicator elements
+    dash_html = client.get("/").get_data(as_text=True)
+    assert 'id="liveTailStatusBadge"' in dash_html
+    assert 'id="liveTailStatusText"' in dash_html
+    assert 'id="liveTailStatusPanel"' in dash_html
+    assert "renderLiveTailStatus(" in dash_html
+
+    # 2. Initial state is STOPPED
+    st_init = client.get("/api/ingest/live/status")
+    assert st_init.status_code == 200
+    assert st_init.get_json()["status"] == "STOPPED"
+    assert client.get("/api/stats").get_json()["live_tail"]["status"] == "STOPPED"
+
+    # 3. Start two concurrent watchers as OPERATOR -> status becomes ACTIVE with source & file_path
+    client.post("/api/login", json={"username": "operator", "password": "operatorpassword", "role": "OPERATOR"})
+    fd1, p1 = tempfile.mkstemp(suffix=".log")
+    fd2, p2 = tempfile.mkstemp(suffix=".log")
+    os.close(fd1)
+    os.close(fd2)
+    try:
+        assert client.post("/api/ingest/live/start", json={"source": "hdfs", "file_path": p1}).status_code == 200
+        assert client.post("/api/ingest/live/start", json={"source": "nasa_http", "file_path": p2}).status_code == 200
+
+        stats_active = client.get("/api/stats").get_json()
+        assert stats_active["live_tail"]["status"] == "ACTIVE"
+        assert stats_active["live_tail"]["active_count"] == 2
+        watchers = {w["source"]: w for w in stats_active["live_tail"]["watchers"]}
+        assert watchers["hdfs"]["file_path"] == p1
+        assert watchers["nasa_http"]["file_path"] == p2
+
+        # 4. Trigger file access error on one source -> backend reports ERROR
+        os.unlink(p1)
+        deadline = time.monotonic() + 2.0
+        err_payload = None
+        while time.monotonic() < deadline:
+            payload = client.get("/api/ingest/live/status").get_json()
+            if payload["status"] == "ERROR":
+                err_payload = payload
+                break
+            time.sleep(0.05)
+        assert err_payload is not None
+        err_map = {w["source"]: w for w in err_payload["watchers"]}
+        assert err_map["hdfs"]["status"] == "ERROR"
+        assert err_map["hdfs"]["error"]
+        assert err_map["nasa_http"]["status"] == "ACTIVE"
+
+        # 5. Stop watchers -> status returns to STOPPED
+        assert client.post("/api/ingest/live/stop", json={"source": "hdfs"}).status_code == 200
+        assert client.post("/api/ingest/live/stop", json={"source": "nasa_http"}).status_code == 200
+        assert client.get("/api/stats").get_json()["live_tail"]["status"] == "STOPPED"
+    finally:
+        tailer.stop_all_watchers()
+        for p in (p1, p2):
+            if os.path.exists(p):
+                os.remove(p)
+
+
+def test_api_multiple_simultaneous_watchers_same_source(client):
+    """API start/stop/status supports multiple files for the same source without interference."""
+    import tempfile
+
+    tailer.stop_all_watchers()
+    client.post("/api/login", json={"username": "operator", "password": "operatorpassword", "role": "OPERATOR"})
+
+    fd1, p1 = tempfile.mkstemp(prefix="api_multi_1_", suffix=".log")
+    fd2, p2 = tempfile.mkstemp(prefix="api_multi_2_", suffix=".txt")
+    os.close(fd1)
+    os.close(fd2)
+    try:
+        # 1. Start two watchers with same source='hdfs' on different files
+        r1 = client.post("/api/ingest/live/start", json={"source": "hdfs", "file_path": p1})
+        assert r1.status_code == 200
+        assert r1.get_json()["already_running"] is False
+
+        r2 = client.post("/api/ingest/live/start", json={"source": "hdfs", "file_path": p2})
+        assert r2.status_code == 200
+        assert r2.get_json()["already_running"] is False
+        assert r2.get_json()["live_tail"]["active_count"] == 2
+
+        # Duplicate start on same (source, file_path) reports already_running without creating 3rd thread
+        r_dup = client.post("/api/ingest/live/start", json={"source": "hdfs", "file_path": p1})
+        assert r_dup.status_code == 200
+        assert r_dup.get_json()["already_running"] is True
+        assert r_dup.get_json()["live_tail"]["active_count"] == 2
+
+        # 2. Stop only file 1 -> file 2 stays ACTIVE
+        r_stop1 = client.post("/api/ingest/live/stop", json={"source": "hdfs", "file_path": p1})
+        assert r_stop1.status_code == 200
+        st_mid = client.get("/api/ingest/live/status").get_json()
+        assert st_mid["status"] == "ACTIVE"
+        assert st_mid["active_count"] == 1
+        assert len(st_mid["watchers"]) == 1
+        assert st_mid["watchers"][0]["file_path"] == p2
+
+        # 3. Stop file 2 -> STOPPED
+        r_stop2 = client.post("/api/ingest/live/stop", json={"source": "hdfs", "file_path": p2})
+        assert r_stop2.status_code == 200
+        assert client.get("/api/ingest/live/status").get_json()["status"] == "STOPPED"
+    finally:
+        tailer.stop_all_watchers()
+        for p in (p1, p2):
+            if os.path.exists(p):
+                os.remove(p)
+
+
+def test_dashboard_sidebar_navigation_and_preserved_ids(client):
+    """Verify dashboard renders persistent 8-section sidebar while preserving all core DOM IDs and handlers."""
+    res = client.get("/")
+    assert res.status_code == 200
+    html = res.get_data(as_text=True)
+
+    sections = [
+        "overview",
+        "live-monitoring",
+        "events",
+        "alerts",
+        "ingestion",
+        "quarantine",
+        "system-status",
+        "administration",
+    ]
+    for sec in sections:
+        assert f'id="nav-{sec}"' in html
+        assert f'id="section-{sec}"' in html
+        assert f"navigateTo('{sec}')" in html
+
+    preserved_tokens = [
+        'id="appSidebar"',
+        'id="sidebarToggleBtn"',
+        'id="usernameBadge"',
+        'id="roleBadge"',
+        'id="authBtn"',
+        'id="statTotalEvents"',
+        'id="statHdfs"',
+        'id="statNasa"',
+        'id="statActiveAlerts"',
+        'id="statResolvedAlerts"',
+        'id="statRejected"',
+        'id="statThreads"',
+        'id="statQueue"',
+        'id="timelineChart"',
+        'id="liveTailStatusBadge"',
+        'id="liveTailStatusPanel"',
+        'id="liveTailForm"',
+        'id="uploadForm"',
+        'id="eventsTableBody"',
+        'id="alertsTableBody"',
+        'id="rejectedTableBody"',
+        'id="bufStatusBadge"',
+        'id="configForm"',
+        'id="usersTableBody"',
+        'handleLogout()',
+        '/static/login/index.html',
+    ]
+    for token in preserved_tokens:
+        assert token in html

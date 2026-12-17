@@ -433,3 +433,282 @@ def test_live_tail_queue_backpressure_without_losing_records():
         tailer.stop_watcher("src_bp")
         if os.path.exists(path):
             os.remove(path)
+
+
+def test_live_tail_status_stopped_active_error_and_multi_source():
+    """Verify get_live_tail_status reports STOPPED, ACTIVE (multi-source), ERROR, and recovery accurately."""
+    initial = tailer.get_live_tail_status()
+    assert initial["status"] == "STOPPED"
+    assert initial["active_count"] == 0
+    assert initial["watchers"] == []
+
+    fd1, p1 = tempfile.mkstemp(suffix=".log")
+    fd2, p2 = tempfile.mkstemp(suffix=".log")
+    os.close(fd1)
+    os.close(fd2)
+    try:
+        tailer.start_watcher("src_one", p1)
+        tailer.start_watcher("src_two", p2)
+
+        active_status = tailer.get_live_tail_status()
+        assert active_status["status"] == "ACTIVE"
+        assert active_status["active_count"] == 2
+        assert active_status["error_count"] == 0
+        by_src = {w["source"]: w for w in active_status["watchers"]}
+        assert by_src["src_one"]["file_path"] == p1
+        assert by_src["src_one"]["status"] == "ACTIVE"
+        assert by_src["src_two"]["file_path"] == p2
+        assert by_src["src_two"]["status"] == "ACTIVE"
+
+        # Delete p1 while watcher runs -> backend detects FileNotFoundError and reports ERROR
+        os.unlink(p1)
+        deadline = time.monotonic() + 2.0
+        err_status = None
+        while time.monotonic() < deadline:
+            st = tailer.get_live_tail_status()
+            if st["status"] == "ERROR":
+                err_status = st
+                break
+            time.sleep(0.05)
+        assert err_status is not None
+        assert err_status["error_count"] == 1
+        err_by_src = {w["source"]: w for w in err_status["watchers"]}
+        assert err_by_src["src_one"]["status"] == "ERROR"
+        assert err_by_src["src_one"]["error"]
+        assert err_by_src["src_two"]["status"] == "ACTIVE"
+
+        # Recreate p1 -> watcher recovers back to ACTIVE automatically
+        with open(p1, "w", encoding="utf-8") as f:
+            f.write("recovered\n")
+        deadline = time.monotonic() + 2.0
+        recovered = False
+        while time.monotonic() < deadline:
+            st = tailer.get_live_tail_status()
+            if st["status"] == "ACTIVE" and st["active_count"] == 2:
+                recovered = True
+                break
+            time.sleep(0.05)
+        assert recovered is True
+
+        tailer.stop_all_watchers()
+        stopped_status = tailer.get_live_tail_status()
+        assert stopped_status["status"] == "STOPPED"
+        assert stopped_status["active_count"] == 0
+        assert stopped_status["watchers"] == []
+    finally:
+        tailer.stop_all_watchers()
+        for p in (p1, p2):
+            if os.path.exists(p):
+                os.remove(p)
+
+
+def test_editor_ctrl_s_atomic_save_1000_lines_only_processes_new_lines():
+    """Editor Ctrl+S via os.replace() on 1,000-line file must process ONLY newly appended lines."""
+    fd, path = tempfile.mkstemp(suffix=".log")
+    os.close(fd)
+    repl_path = tempfile.mktemp(suffix=".log")
+    try:
+        historical = [f"081109 203518 {1000+i} INFO dfs.DataNode: Historical line {i}" for i in range(1000)]
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            f.write("\n".join(historical) + "\n")
+
+        tailer.start_watcher("editor_atomic", path)
+        time.sleep(0.15)
+        assert tailer.log_queue.empty(), "Existing 1,000 lines must NOT be processed on startup"
+
+        # Save 1: Append 3 new lines and save via temp file + os.replace()
+        save1_new = [
+            "081109 203519 2001 INFO dfs.DataNode: Save1 line 1",
+            "081109 203520 2002 WARN dfs.DataNode: Save1 line 2",
+            "081109 203521 2003 ERROR dfs.DataNode: Save1 line 3",
+        ]
+        all_lines = historical + save1_new
+        with open(repl_path, "w", encoding="utf-8", newline="\n") as f:
+            f.write("\n".join(all_lines) + "\n")
+        os.replace(repl_path, path)
+
+        got1 = _collect_queue_items(3, timeout=3.0)
+        assert got1 == [("editor_atomic", line) for line in save1_new]
+        time.sleep(0.15)
+        assert tailer.log_queue.empty()
+
+        # Save 2: Append another 2 lines and save again via os.replace()
+        save2_new = [
+            "081109 203522 2004 INFO dfs.DataNode: Save2 line 1",
+            "081109 203523 2005 INFO dfs.DataNode: Save2 line 2",
+        ]
+        all_lines.extend(save2_new)
+        with open(repl_path, "w", encoding="utf-8", newline="\n") as f:
+            f.write("\n".join(all_lines) + "\n")
+        os.replace(repl_path, path)
+
+        got2 = _collect_queue_items(2, timeout=3.0)
+        assert got2 == [("editor_atomic", line) for line in save2_new]
+
+        # Save 3: Press Ctrl+S without adding anything -> 0 lines processed
+        with open(repl_path, "w", encoding="utf-8", newline="\n") as f:
+            f.write("\n".join(all_lines) + "\n")
+        os.replace(repl_path, path)
+        time.sleep(0.3)
+        assert tailer.log_queue.empty(), "Saving without modifications must emit zero lines"
+        assert tailer.get_metrics()["events_queued"] == 5
+    finally:
+        tailer.stop_watcher("editor_atomic")
+        for p in (path, repl_path):
+            if os.path.exists(p):
+                os.remove(p)
+
+
+def test_editor_ctrl_s_inplace_truncate_rewrite_and_crlf_normalization():
+    """Editor Ctrl+S via in-place truncate+rewrite (including LF->CRLF & BOM) must not reprocess old lines."""
+    fd, path = tempfile.mkstemp(suffix=".log")
+    os.close(fd)
+    try:
+        # 1,000 lines (>64 KB) initially stored with Unix LF
+        historical = [f"081109 203518 {1000+i} INFO dfs.DataNode: Inplace historical line {i} payload" for i in range(1000)]
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            f.write("\n".join(historical) + "\n")
+
+        tailer.start_watcher("editor_inplace", path)
+        time.sleep(0.15)
+        assert tailer.log_queue.empty()
+
+        # Simulate Windows editor in-place save: truncate to 0, pause briefly (< grace),
+        # then rewrite all 1,000 lines with CRLF + UTF-8 BOM + 3 new lines.
+        save1_new = [
+            "081109 203519 2001 INFO dfs.DataNode: Inplace new 1",
+            "081109 203520 2002 WARN dfs.DataNode: Inplace new 2",
+            "081109 203521 2003 ERROR dfs.DataNode: Inplace new 3",
+        ]
+        all_lines = historical + save1_new
+        with open(path, "wb") as f:
+            f.truncate(0)
+            f.flush()
+            time.sleep(0.06)  # Allow watcher a chance to observe transient size=0 mid-save
+            content_bytes = ("\r\n".join(all_lines) + "\r\n").encode("utf-8-sig")
+            f.write(content_bytes)
+            f.flush()
+
+        got1 = _collect_queue_items(3, timeout=3.0)
+        assert got1 == [("editor_inplace", line) for line in save1_new]
+        time.sleep(0.2)
+        assert tailer.log_queue.empty()
+
+        # Save again in-place with CRLF->LF conversion and 2 more lines -> only 2 new lines
+        save2_new = [
+            "081109 203522 2004 INFO dfs.DataNode: Inplace new 4",
+            "081109 203523 2005 INFO dfs.DataNode: Inplace new 5",
+        ]
+        all_lines.extend(save2_new)
+        with open(path, "wb") as f:
+            f.truncate(0)
+            f.write(("\n".join(all_lines) + "\n").encode("utf-8"))
+            f.flush()
+
+        got2 = _collect_queue_items(2, timeout=3.0)
+        assert got2 == [("editor_inplace", line) for line in save2_new]
+
+        # Press Ctrl+S in-place with no changes -> 0 new lines
+        with open(path, "wb") as f:
+            f.truncate(0)
+            f.write(("\n".join(all_lines) + "\n").encode("utf-8"))
+            f.flush()
+        time.sleep(0.3)
+        assert tailer.log_queue.empty()
+        assert tailer.get_metrics()["events_queued"] == 5
+    finally:
+        tailer.stop_watcher("editor_inplace")
+        if os.path.exists(path):
+            os.remove(path)
+
+
+def test_multiple_simultaneous_watchers_same_source_independent_lifecycle():
+    """Multiple watchers on the same source ('hdfs') tail independently, isolate errors, and stop/restart cleanly."""
+    fd1, p1 = tempfile.mkstemp(prefix="multi_1_", suffix=".log")
+    fd2, p2 = tempfile.mkstemp(prefix="multi_2_", suffix=".txt")
+    os.close(fd1)
+    os.close(fd2)
+    try:
+        # 1. Start two watchers simultaneously for the SAME source on two different files
+        t1 = tailer.start_watcher("hdfs", p1)
+        t2 = tailer.start_watcher("hdfs", p2)
+        assert t1 is not t2
+        assert t1.is_alive() and t2.is_alive()
+
+        # Prevent duplicate watcher creation for the same file (even via non-normalized path)
+        t1_dup = tailer.start_watcher("hdfs", os.path.join(os.path.dirname(p1), ".", os.path.basename(p1)))
+        assert t1_dup is t1
+        assert tailer.get_metrics()["active_threads"] == 2
+
+        st = tailer.get_live_tail_status()
+        assert st["status"] == "ACTIVE"
+        assert st["active_count"] == 2
+        assert len(st["watchers"]) == 2
+        assert {w["file_path"] for w in st["watchers"]} == {p1, p2}
+
+        # 2 & 3. Append to file 1 and file 2 -> each processed once
+        rec1 = "081109 203518 101 INFO dfs.DataNode: From file one"
+        rec2 = "081109 203519 102 WARN dfs.DataNode: From file two"
+        with open(p1, "a", encoding="utf-8") as f:
+            f.write(rec1 + "\n")
+            f.flush()
+        with open(p2, "a", encoding="utf-8") as f:
+            f.write(rec2 + "\n")
+            f.flush()
+
+        got = _collect_queue_items(2, timeout=3.0)
+        assert sorted(got) == sorted([("hdfs", rec1), ("hdfs", rec2)])
+        time.sleep(0.15)
+        assert tailer.log_queue.empty()
+
+        # 4. Both watchers remain active
+        assert t1.is_alive() and t2.is_alive()
+
+        # 9. Error in watcher 1 (file deleted) does NOT affect watcher 2
+        os.unlink(p1)
+        deadline = time.monotonic() + 2.0
+        err_found = False
+        while time.monotonic() < deadline:
+            by_path = {w["file_path"]: w for w in tailer.get_live_tail_status()["watchers"]}
+            if by_path[p1]["status"] == "ERROR" and by_path[p2]["status"] == "ACTIVE":
+                err_found = True
+                break
+            time.sleep(0.05)
+        assert err_found is True
+
+        rec2_during_err = "081109 203520 103 INFO dfs.DataNode: File two while file one errored"
+        with open(p2, "a", encoding="utf-8") as f:
+            f.write(rec2_during_err + "\n")
+            f.flush()
+        assert _collect_queue_items(1, timeout=2.0) == [("hdfs", rec2_during_err)]
+
+        # Recreate p1 so watcher 1 recovers, then stop ONLY watcher 1 -> watcher 2 continues
+        with open(p1, "w", encoding="utf-8") as f:
+            f.flush()
+        assert tailer.stop_watcher("hdfs", file_path=p1) is True
+        assert not t1.is_alive()
+        assert t2.is_alive()
+
+        rec2_after_stop1 = "081109 203521 104 INFO dfs.DataNode: File two after watcher 1 stopped"
+        with open(p2, "a", encoding="utf-8") as f:
+            f.write(rec2_after_stop1 + "\n")
+            f.flush()
+        assert _collect_queue_items(1, timeout=2.0) == [("hdfs", rec2_after_stop1)]
+
+        # 7. Restart stopped watcher 1, then stop watcher 2 while watcher 1 continues
+        t1_restarted = tailer.start_watcher("hdfs", p1)
+        assert t1_restarted.is_alive() and t1_restarted is not t1
+        assert tailer.stop_watcher("hdfs", file_path=p2) is True
+        assert not t2.is_alive()
+        assert t1_restarted.is_alive()
+
+        rec1_after_stop2 = "081109 203522 105 INFO dfs.DataNode: File one after watcher 2 stopped"
+        with open(p1, "a", encoding="utf-8") as f:
+            f.write(rec1_after_stop2 + "\n")
+            f.flush()
+        assert _collect_queue_items(1, timeout=2.0) == [("hdfs", rec1_after_stop2)]
+    finally:
+        tailer.stop_all_watchers()
+        for p in (p1, p2):
+            if os.path.exists(p):
+                os.remove(p)

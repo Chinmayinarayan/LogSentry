@@ -1,4 +1,18 @@
-"""Engine 4: E4 SIGNAL — Flask RESTful API server with RBAC, Live Tailing Ingestion, Audit Logging, and Dashboard."""
+"""
+Engine 4: E4 SIGNAL — Flask RESTful API Server, Queue Consumer Bridge, RBAC, and Dashboard.
+
+Role in the 4-Engine Pipeline:
+- Connects E1 WATCH (`tailer.log_queue`) to E2 PARSE (`parser.parse_line`) via the
+  background `process_queue` consumer thread started by `start_consumer()`.
+- Reads/writes persistent state via E3 VAULT (`vault.db`) and serves the SOC Dashboard
+  (`signal/templates/dashboard.html`) and JSON REST endpoints.
+
+Authentication & Authorization Design (Important for Viva):
+- Uses **Flask signed server-session cookies** (`session["user_id"]`, `HttpOnly`, `SameSite=Lax`)
+  rather than JWT tokens. On every protected request, `@require_role(...)` re-fetches the user
+  record from SQLite (`db.get_user_by_id`) so role changes or missing accounts take effect
+  immediately (401 Unauthorized if not logged in, 403 Forbidden if role is insufficient).
+"""
 
 from datetime import datetime, timedelta
 import functools
@@ -19,6 +33,7 @@ app = Flask(
     template_folder="signal/templates",
     static_folder="signal/static",
 )
+# Enforce a 500 MB HTTP upload cap; session cookies are HttpOnly and SameSite=Lax to mitigate XSS/CSRF.
 app.config["MAX_CONTENT_LENGTH"] = 500 * 1024 * 1024  # 500MB file upload limit
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
@@ -31,7 +46,14 @@ os.makedirs(DATA_DIR, exist_ok=True)
 # --- QUEUE CONSUMER THREAD ---
 
 def process_queue():
-    """Continuous background consumer pulling lines from log_queue and feeding E2 Parser."""
+    """Continuous background consumer pulling lines from log_queue and feeding E2 Parser.
+
+    Pipeline handoff (E1 -> E2):
+    - Blocks on `tailer.log_queue.get()` until a producer (live tailer or file upload) enqueues `(source, line)`.
+    - Calls `parser.parse_line(line, declared_source=source)` which validates, stores in E3 VAULT,
+      and runs sliding-window burst detection.
+    - Signals `task_done()` so bounded queue backpressure unblocks waiting E1 watcher threads.
+    """
     while True:
         try:
             item = tailer.log_queue.get()
@@ -41,6 +63,7 @@ def process_queue():
             parser.parse_line(line, declared_source=source)
             tailer.log_queue.task_done()
         except Exception as exc:
+            # Keep consumer alive on unexpected line errors so one bad event never halts ingestion.
             print(f"[process_queue] error: {exc}")
 
 
@@ -48,6 +71,7 @@ _consumer_thread = None
 
 
 def start_consumer():
+    """Start the singleton daemon consumer thread if not already running."""
     global _consumer_thread
     if _consumer_thread is None or not _consumer_thread.is_alive():
         _consumer_thread = threading.Thread(target=process_queue, name="queue-consumer", daemon=True)
@@ -64,7 +88,11 @@ def get_current_user():
 
 
 def require_role(*allowed_roles):
-    """Server-side RBAC decorator for API endpoints."""
+    """Server-side RBAC decorator for API endpoints.
+
+    Returns 401 when no valid Flask session exists, and 403 when the user's
+    role (`ADMIN`, `OPERATOR`, `VIEWER`) is not in `allowed_roles`.
+    """
     def decorator(f):
         @functools.wraps(f)
         def decorated_function(*args, **kwargs):
@@ -84,6 +112,7 @@ def require_role(*allowed_roles):
 
 @app.route("/api/login", methods=["POST"])
 def api_login():
+    """Verify username/password hash and optional expected role; establish Flask session cookie."""
     data = request.get_json(silent=True) or request.form
     username = (data.get("username") or "").strip()
     password = (data.get("password") or "").strip()
@@ -96,6 +125,7 @@ def api_login():
     if not user or not check_password_hash(user["password_hash"], password):
         return jsonify({"error": "Invalid credentials"}), 401
 
+    # Enforce selected login role against authoritative DB role and clear any stale session.
     if requested_role and user["role"] != requested_role:
         session.clear()
         return jsonify({
@@ -118,12 +148,14 @@ def api_login():
 
 @app.route("/api/logout", methods=["POST"])
 def api_logout():
+    """Invalidate the caller's Flask session cookie."""
     session.clear()
     return jsonify({"status": "success", "message": "Logged out"})
 
 
 @app.route("/api/me", methods=["GET"])
 def api_me():
+    """Return current authenticated user identity from Flask session (source of truth for dashboard)."""
     user = get_current_user()
     if not user:
         return jsonify({"authenticated": False}), 200
@@ -141,6 +173,7 @@ def api_me():
 
 @app.route("/")
 def dashboard():
+    """Serve the SOC dashboard template (unauthenticated visitors are redirected client-side by checkAuth)."""
     return render_template("dashboard.html")
 
 
@@ -216,6 +249,7 @@ def api_alert_history(alert_id):
 @app.route("/api/ingest/file", methods=["POST"])
 @app.route("/api/upload", methods=["POST"])
 def api_ingest_file():
+    """Accept uploaded .log/.txt/.zip file and forward bytes to E1 WATCH `ingest_file_stream`."""
     if "file" not in request.files:
         return jsonify({"error": "No file parameter in request"}), 400
 
@@ -224,6 +258,7 @@ def api_ingest_file():
         return jsonify({"error": "No file selected"}), 400
 
     source = request.form.get("source") or request.args.get("source") or "hdfs"
+    # Strip any directory components from the client-supplied filename for safety.
     filename = os.path.basename(uploaded.filename)
     raw_bytes = uploaded.read()
 
@@ -234,6 +269,7 @@ def api_ingest_file():
 @app.route("/api/ingest/live/start", methods=["POST"])
 @require_role("ADMIN", "OPERATOR")
 def api_live_start():
+    """Start (or reuse) an E1 WATCH live file tailer thread for `(source, file_path)`."""
     data = request.get_json(silent=True) or request.form
     source = (data.get("source") or "hdfs").strip()
     file_path = (data.get("file_path") or "").strip()
@@ -241,23 +277,52 @@ def api_live_start():
     if not file_path:
         return jsonify({"error": "file_path is required"}), 400
 
-    tailer.start_watcher(source, file_path)
-    return jsonify({"status": "success", "message": f"Started live tailing source '{source}' at '{file_path}'"})
+    entry = tailer.start_watcher_entry(source, file_path)
+    already_running = entry["already_running"]
+    msg = (
+        f"Live tailing is already active for source '{source}' at '{entry['file_path']}'"
+        if already_running
+        else f"Started live tailing source '{source}' at '{entry['file_path']}'"
+    )
+    return jsonify({
+        "status": "success",
+        "already_running": already_running,
+        "watcher": {
+            "watcher_id": entry["watcher_id"],
+            "source": entry["source"],
+            "file_path": entry["file_path"],
+        },
+        "live_tail": tailer.get_live_tail_status(),
+        "message": msg,
+    })
 
 
 @app.route("/api/ingest/live/stop", methods=["POST"])
 @require_role("ADMIN", "OPERATOR")
 def api_live_stop():
+    """Stop a specific `(source, file_path)` watcher or all watchers for `source`."""
     data = request.get_json(silent=True) or request.form
     source = (data.get("source") or "").strip()
+    file_path = (data.get("file_path") or "").strip() or None
 
     if not source:
         return jsonify({"error": "source is required"}), 400
 
-    stopped = tailer.stop_watcher(source)
+    stopped = tailer.stop_watcher(source, file_path=file_path)
     if stopped:
-        return jsonify({"status": "success", "message": f"Stopped live tailing for source '{source}'"})
-    return jsonify({"error": f"No active watcher found for source '{source}'"}), 404
+        target_desc = f"source '{source}' at '{file_path}'" if file_path else f"source '{source}'"
+        return jsonify({
+            "status": "success",
+            "live_tail": tailer.get_live_tail_status(),
+            "message": f"Stopped live tailing for {target_desc}",
+        })
+    target_desc = f"source '{source}' at '{file_path}'" if file_path else f"source '{source}'"
+    return jsonify({"error": f"No active watcher found for {target_desc}"}), 404
+
+
+@app.route("/api/ingest/live/status", methods=["GET"])
+def api_live_status():
+    return jsonify(tailer.get_live_tail_status())
 
 
 @app.route("/api/rejected", methods=["GET"])
@@ -281,6 +346,7 @@ def api_get_config():
 @app.route("/api/config", methods=["POST"])
 @require_role("ADMIN")
 def api_update_config():
+    """Update W/T burst thresholds in E3 VAULT and reload E2 PARSE's live cache (ADMIN only)."""
     user = get_current_user()
     data = request.get_json(silent=True) or request.form
     if not data:
@@ -294,6 +360,7 @@ def api_update_config():
                 val_int = int(val)
                 if val_int <= 0:
                     return jsonify({"error": f"Value for key '{key}' must be a positive integer"}), 400
+                # Persist to SQLite (with audit row in `history`) and immediately update in-memory cache.
                 db.update_config(key, str(val_int), user_id=user["user_id"])
                 parser.set_config_value(key, val_int)
                 updated_keys.append(key)
@@ -349,8 +416,10 @@ def api_create_user():
 
 @app.route("/api/stats", methods=["GET"])
 def api_stats():
+    """Aggregate live telemetry from E3 VAULT (DB counts), E1 WATCH (queue/watchers), and E2 PARSE (alert buffers)."""
     db_stats = db.get_event_stats()
     runtime = tailer.get_metrics()
+    live_tail = tailer.get_live_tail_status()
     alert_buffer = parser.get_alert_buffer_metrics()
     return jsonify({
         "total_events": db_stats["total_events"],
@@ -365,6 +434,7 @@ def api_stats():
         "active_threads": runtime["active_threads"],
         "queue_size": runtime["queue_size"],
         "events_processed": runtime["events_processed"],
+        "live_tail": live_tail,
         "alert_buffer_metrics": alert_buffer,
     })
 
@@ -401,6 +471,8 @@ def api_simulate():
         (146, "ERROR", "dfs.DataNode$DataXceiver: Got exception while serving block blk_-1608999687919862909 to /10.251.91.87"),
         (147, "WARN", "dfs.DataNode$DataXceiver: Got exception while serving block blk_-1608999687919862910 to /10.251.91.88"),
     ]
+    # Assign current server timestamps spaced 1 second apart so events fall inside the
+    # active W-second sliding window even after replaying older historical datasets (e.g. 2008 HDFS logs).
     base_ts = datetime.now() - timedelta(seconds=len(templates) - 1)
     fake_lines = [
         f"{(base_ts + timedelta(seconds=i)).strftime('%y%m%d %H%M%S')} {pid} {level} {msg}"

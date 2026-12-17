@@ -1,12 +1,23 @@
 """
 Engine 1: E1 WATCH — Concurrent Log Ingestion and Monitoring Engine.
 
+Role in the 4-Engine Pipeline:
+- E1 WATCH is the producer side of LogSentry. It reads log lines from disk (live tailing,
+  uploaded files, or ZIP archives) and places `(source_name, clean_line)` tuples onto a
+  bounded thread-safe queue (`log_queue`).
+- E4 SIGNAL runs a background consumer thread (`signal_app.process_queue`) that pops items
+  from `log_queue` and passes them into E2 PARSE (`parse.parser.parse_line`).
+
 Responsibilities (FR-01, FR-02, FR-13, NFR-01, NFR-02):
-- Bounded shared queue (maxsize=10,000) with blocking backpressure.
-- Thread-per-source concurrent live file tailing (`tail -f` equivalent).
+- Bounded shared queue (`maxsize=10,000`) with blocking backpressure so fast producers
+  cannot exhaust application RAM.
+- Thread-per-watcher concurrent live file tailing (`tail -f` equivalent) supporting
+  multiple independent files even under the same source name.
+- Windows-safe atomic replacement (`os.replace()`), truncation, and editor Ctrl+S detection
+  using file identity `(st_dev, st_ino)`, byte offsets, and SHA-256 prefix digests.
 - Memory-efficient streaming ingestion for large log files (e.g. 205 MB NASA HTTP log).
-- ZIP archive container validation, safe member extraction, and invalid container quarantine.
-- Thread-safe ingestion statistics and active watcher registry.
+- ZIP archive container validation, Zip-Slip/zip-bomb protection, and quarantine forwarding.
+- Thread-safe ingestion statistics and live watcher status reporting.
 """
 
 import hashlib
@@ -20,6 +31,11 @@ from typing import Dict, Any, Union, Optional
 
 from parse import parser
 
+# Windows-specific shared file-open bindings:
+# By default, Python's `open()` on Windows omits FILE_SHARE_DELETE, which can block
+# editors/log-rotators from renaming or replacing (`os.replace`) a tailed file.
+# Calling `CreateFileW` with READ | WRITE | DELETE sharing allows external writers
+# and atomic saves to proceed safely while E1 WATCH checks the file.
 if os.name == "nt":
     import ctypes
     import msvcrt
@@ -124,11 +140,61 @@ def _safe_readline(stream: Any, max_size: int = MAX_RECORD_SIZE):
 
     return (line, False)
 
-# Thread synchronization primitives (NFR-02)
+# Thread synchronization primitives (NFR-02):
+# `_events_lock` protects `_events_processed`; `_watchers_lock` protects `_watchers`.
+# Keying `_watchers` by `(source_name, norm_path)` lets multiple files run simultaneously
+# even for the same log format (e.g., two different `"hdfs"` files) without overwriting each other.
 _events_processed = 0
 _events_lock = threading.Lock()
-_active_watchers: Dict[str, Any] = {}  # source_name -> (Thread, threading.Event, file_path)
+_active_watchers: Dict[str, Any] = {}  # backward-compatible view -> (Thread, Event, file_path)
+_watchers: Dict[Any, Dict[str, Any]] = {}  # (source_name, norm_path) -> watcher metadata
+_watcher_seq = 0
 _watchers_lock = threading.Lock()
+
+
+def _normalize_watcher_path(file_path: str) -> str:
+    """Return a canonical path key for deduplicating watchers on the same file."""
+    return os.path.normcase(os.path.abspath(file_path))
+
+
+def _make_watcher_id(source_name: str, file_path: str) -> str:
+    """Return a stable identifier for a (source_name, file_path) watcher."""
+    return f"{source_name}::{_normalize_watcher_path(file_path)}"
+
+
+def _sync_active_watchers_view_locked():
+    """Rebuild backward-compatible `_active_watchers` view while holding `_watchers_lock`."""
+    _active_watchers.clear()
+    counts_by_source: Dict[str, int] = {}
+    for (src, _), entry in _watchers.items():
+        counts_by_source[src] = counts_by_source.get(src, 0) + 1
+    for (src, _), entry in _watchers.items():
+        val = (entry["thread"], entry["stop_event"], entry["file_path"])
+        if counts_by_source[src] == 1 or src not in _active_watchers:
+            _active_watchers[src] = val
+        else:
+            _active_watchers[entry["watcher_id"]] = val
+
+
+def _set_watcher_state(
+    source_name: str,
+    status: str,
+    last_error: Optional[str] = None,
+    file_path: Optional[str] = None,
+):
+    """Update tracked runtime state for a specific watcher without altering tailing logic."""
+    with _watchers_lock:
+        if file_path is not None:
+            key = (source_name, _normalize_watcher_path(file_path))
+            entry = _watchers.get(key)
+            if entry is not None:
+                entry["status"] = status
+                entry["last_error"] = last_error
+                return
+        for (src, _), entry in _watchers.items():
+            if src == source_name:
+                entry["status"] = status
+                entry["last_error"] = last_error
 
 
 def _increment_processed(count: int = 1):
@@ -151,7 +217,7 @@ def get_metrics() -> Dict[str, Any]:
     Called by E4 SIGNAL /api/stats endpoint.
     """
     with _watchers_lock:
-        active = len(_active_watchers)
+        active = sum(1 for entry in _watchers.values() if entry["thread"].is_alive())
     with _events_lock:
         processed = _events_processed
     return {
@@ -167,14 +233,64 @@ def get_active_watchers() -> Dict[str, Dict[str, Any]]:
     """Return status metadata for all active watcher threads."""
     with _watchers_lock:
         result = {}
-        for name, (thread, stop_event, path) in _active_watchers.items():
-            result[name] = {
-                "source": name,
-                "file_path": path,
-                "is_alive": thread.is_alive(),
-                "stopped": stop_event.is_set(),
+        counts_by_source: Dict[str, int] = {}
+        for (src, _), _ in _watchers.items():
+            counts_by_source[src] = counts_by_source.get(src, 0) + 1
+
+        for (src, _), entry in _watchers.items():
+            key = src if counts_by_source[src] == 1 else entry["watcher_id"]
+            result[key] = {
+                "watcher_id": entry["watcher_id"],
+                "source": src,
+                "file_path": entry["file_path"],
+                "is_alive": entry["thread"].is_alive(),
+                "stopped": entry["stop_event"].is_set(),
             }
         return result
+
+
+def get_live_tail_status() -> Dict[str, Any]:
+    """Return live tailing status (`ACTIVE`, `STOPPED`, `ERROR`) and per-watcher details."""
+    with _watchers_lock:
+        watchers = []
+        for (src, _), entry in _watchers.items():
+            thread = entry["thread"]
+            stop_event = entry["stop_event"]
+            alive = thread.is_alive()
+            err = entry.get("last_error")
+
+            if not alive and not stop_event.is_set():
+                w_status = "ERROR"
+                err = err or "Watcher thread terminated unexpectedly."
+            elif err:
+                w_status = "ERROR"
+            elif alive:
+                w_status = "ACTIVE"
+            else:
+                w_status = "STOPPED"
+
+            watchers.append({
+                "watcher_id": entry["watcher_id"],
+                "source": src,
+                "file_path": entry["file_path"],
+                "status": w_status,
+                "is_alive": alive,
+                "error": err,
+            })
+
+    if any(w["status"] == "ERROR" for w in watchers):
+        overall_status = "ERROR"
+    elif any(w["status"] == "ACTIVE" for w in watchers):
+        overall_status = "ACTIVE"
+    else:
+        overall_status = "STOPPED"
+
+    return {
+        "status": overall_status,
+        "active_count": sum(1 for w in watchers if w["status"] == "ACTIVE"),
+        "error_count": sum(1 for w in watchers if w["status"] == "ERROR"),
+        "watchers": watchers,
+    }
 
 
 
@@ -189,7 +305,13 @@ def _get_file_id(path: str):
 
 
 def _open_binary_shared(path: str):
-    """Open `path` in binary read mode with Windows delete/write/read sharing flags."""
+    """Open `path` in binary read mode with Windows delete/write/read sharing flags.
+
+    Algorithm on Windows (`os.name == "nt"`):
+    1. Open a native Win32 HANDLE via `CreateFileW` allowing concurrent READ, WRITE, DELETE.
+    2. Convert that Win32 HANDLE into a C file descriptor using `msvcrt.open_osfhandle`.
+    3. Wrap the descriptor in a standard Python binary file object (`os.fdopen(..., "rb")`).
+    """
     if os.name == "nt":
         handle = _CreateFileW(
             path,
@@ -212,7 +334,13 @@ def _open_binary_shared(path: str):
 
 
 def _compute_prefix_digest(bf: Any, length: int) -> Optional[bytes]:
-    """Stream-compute SHA-256 digest of the first `length` bytes from `bf`."""
+    """Stream-compute SHA-256 digest of the first `length` bytes from `bf`.
+
+    Why streaming (64 KB chunks)?
+    Using fixed 64 KB reads keeps memory usage O(1) even when validating a large
+    multi-megabyte log file after `os.replace()`. Returns None if the file now
+    has fewer than `length` bytes (indicating truncation or incomplete rewrite).
+    """
     if length == 0:
         return hashlib.sha256().digest()
     bf.seek(0)
@@ -227,6 +355,57 @@ def _compute_prefix_digest(bf: Any, length: int) -> Optional[bytes]:
     return hasher.digest()
 
 
+def _normalize_line_for_hash(raw_line: bytes, is_first_line: bool) -> bytes:
+    """Normalize line endings and optional leading UTF-8 BOM for editor-save prefix comparison."""
+    norm = raw_line.rstrip(b"\r\n")
+    if is_first_line and norm.startswith(b"\xef\xbb\xbf"):
+        norm = norm[3:]
+    return norm + b"\n"
+
+
+def _match_normalized_prefix(
+    bf: Any,
+    committed_line_count: int,
+    expected_norm_digest: bytes,
+):
+    """Verify whether the first `committed_line_count` logical lines in `bf` match.
+
+    Distinguishes editor Ctrl+S saves that normalize CRLF/LF or add a UTF-8 BOM
+    from genuine file replacement/truncation.
+    Returns `(matched, new_offset, raw_hasher, tail_anchor)` or `(False, None, None, None)`.
+    """
+    if committed_line_count <= 0:
+        return (False, None, None, None)
+
+    bf.seek(0)
+    norm_hasher = hashlib.sha256()
+    raw_hasher = hashlib.sha256()
+    tail_anchor = b""
+
+    for idx in range(committed_line_count):
+        raw_line = bf.readline(MAX_RECORD_SIZE + 1)
+        if not raw_line or not raw_line.endswith(b"\n"):
+            return (False, None, None, None)
+        if len(raw_line) > MAX_RECORD_SIZE:
+            return (False, None, None, None)
+        norm_hasher.update(_normalize_line_for_hash(raw_line, is_first_line=(idx == 0)))
+        raw_hasher.update(raw_line)
+        tail_anchor = (tail_anchor + raw_line)[-256:]
+
+    if norm_hasher.digest() == expected_norm_digest:
+        return (True, bf.tell(), raw_hasher, tail_anchor)
+    return (False, None, None, None)
+
+
+def _check_tail_anchor(bf: Any, offset: int, tail_anchor: bytes) -> bool:
+    """Verify the last <=256 bytes ending at `offset` match `tail_anchor` in O(1)."""
+    if offset == 0 or not tail_anchor:
+        return True
+    anchor_len = min(offset, len(tail_anchor))
+    bf.seek(offset - anchor_len)
+    return bf.read(anchor_len) == tail_anchor[-anchor_len:]
+
+
 def worker_thread(
     source_name: str,
     file_path: str,
@@ -235,25 +414,56 @@ def worker_thread(
 ):
     """Tail a file reliably without holding a persistent Windows handle.
 
-    Tracks file identity `(st_dev, st_ino)`, byte offset, buffered incomplete
-    bytes, and a SHA-256 prefix digest to distinguish normal appending and
-    same-prefix atomic replacements (`os.replace`) from truncation or full
-    content replacement. File handles are opened briefly in shared binary mode
-    and closed before pushing records into the bounded queue.
+    How Live File Tailing Works (Step-by-Step Algorithm for Viva):
+    1. **Startup at EOF (No Replay):** Opens the existing file, hashes its existing bytes
+       into `_digest` (raw SHA-256) and `_norm_digest` (line-ending/BOM-normalized SHA-256),
+       records the last <=256 bytes in `tail_anchor`, and sets `offset = st_size`. Historical
+       lines are NOT re-emitted. Signals `ready_event` so callers know startup completed.
+    2. **Polling Loop (short open -> inspect -> read -> close):** Each cycle briefly opens
+       the file with shared access (`_open_binary_shared`) and checks:
+       - Shrink (`cur_size < offset`): Wait `_TRUNCATE_GRACE_SEC` (0.25s) in case an editor
+         just ran `truncate(0)` right before rewriting the file on Ctrl+S; if content matches
+         normalized prefix, preserve offset; otherwise reset `offset = 0` (genuine truncation).
+       - Replacement (`cur_id != prev_id` or `was_missing`): Common with atomic `os.replace()`.
+         Verify whether the previously read prefix still matches (raw or normalized SHA-256);
+         if preserved, keep tailing from `offset` without duplicating old lines, else reset to 0.
+       - In-place same-inode rewrite: Check `tail_anchor` (last 256 bytes at `offset`) in O(1)
+         time to detect overwritten content even when file size only grew.
+    3. **Partial-Line Buffering & Handle-Closed Queue Delivery:** Reads up to `READ_BATCH_LIMIT`
+       (256) chunks into `pending_actions`, closes the OS handle, and THEN pushes complete lines
+       into bounded `log_queue` (`timeout=0.2` retry loop for backpressure). Incomplete lines
+       without `\\n` stay in `partial_bytes` until completed in a later cycle.
     """
-    directory = os.path.dirname(file_path)
-    if directory and not os.path.exists(directory):
-        os.makedirs(directory, exist_ok=True)
-    if not os.path.exists(file_path):
-        open(file_path, "a", encoding="utf-8").close()
+    try:
+        directory = os.path.dirname(file_path)
+        if directory and not os.path.exists(directory):
+            os.makedirs(directory, exist_ok=True)
+        if not os.path.exists(file_path):
+            open(file_path, "a", encoding="utf-8").close()
+    except OSError as exc:
+        _set_watcher_state(source_name, "ERROR", str(exc), file_path=file_path)
+        if ready_event is not None:
+            ready_event.set()
+        return
 
     # Initial state: position at EOF and hash existing prefix in O(1) memory.
+    # Why keep BOTH raw `_digest` and normalized `_norm_digest`?
+    # - `_digest` validates byte-for-byte prefix preservation (fast & exact for binary append/replace).
+    # - `_norm_digest` strips `\r` and a leading UTF-8 BOM so an editor converting LF <-> CRLF or
+    #   adding a BOM on Ctrl+S does NOT reprocess thousands of historical log lines.
     prev_id = None
     offset = 0
     partial_bytes = b""
     was_missing = False
+    pending_shrink_since: Optional[float] = None
+    _TRUNCATE_GRACE_SEC = 0.25  # Grace window to distinguish editor truncate+rewrite from true truncation.
+
     _digest = hashlib.sha256()
     _digest_valid = True
+    tail_anchor = b""
+    _norm_digest = hashlib.sha256()
+    _norm_line_count = 0
+    _norm_valid = True
 
     try:
         with _open_binary_shared(file_path) as bf:
@@ -262,14 +472,28 @@ def worker_thread(
             offset = st.st_size
             if offset > 0:
                 bf.seek(0)
-                remaining = offset
-                while remaining > 0:
-                    chunk = bf.read(min(65536, remaining))
-                    if not chunk:
-                        _digest_valid = False
+                while bf.tell() < offset:
+                    raw_line = bf.readline(MAX_RECORD_SIZE + 1)
+                    if not raw_line:
                         break
-                    _digest.update(chunk)
-                    remaining -= len(chunk)
+                    pos = bf.tell()
+                    if pos > offset:
+                        # File grew during initial scan; clamp initial digest to `offset`.
+                        overflow = pos - offset
+                        raw_line = raw_line[:-overflow]
+                        _digest.update(raw_line)
+                        tail_anchor = (tail_anchor + raw_line)[-256:]
+                        _norm_valid = False
+                        break
+                    _digest.update(raw_line)
+                    tail_anchor = (tail_anchor + raw_line)[-256:]
+                    if _norm_valid and raw_line.endswith(b"\n") and len(raw_line) <= MAX_RECORD_SIZE:
+                        _norm_digest.update(
+                            _normalize_line_for_hash(raw_line, is_first_line=(_norm_line_count == 0))
+                        )
+                        _norm_line_count += 1
+                    else:
+                        _norm_valid = False
     except OSError:
         prev_id = _get_file_id(file_path)
         try:
@@ -277,7 +501,9 @@ def worker_thread(
         except OSError:
             offset = 0
         _digest_valid = offset == 0
+        _norm_valid = offset == 0
 
+    _set_watcher_state(source_name, "ACTIVE", None, file_path=file_path)
     if ready_event is not None:
         ready_event.set()
 
@@ -293,44 +519,89 @@ def worker_thread(
                 cur_id = (st.st_dev, st.st_ino)
                 cur_size = st.st_size
 
-                # 1. Truncation detection (file shrank below current offset).
-                if cur_size < offset:
+                def _reset_to_start():
+                    nonlocal offset, partial_bytes, _digest, _digest_valid, tail_anchor
+                    nonlocal _norm_digest, _norm_line_count, _norm_valid, prev_id, was_missing, pending_shrink_since
                     offset = 0
                     partial_bytes = b""
                     _digest = hashlib.sha256()
                     _digest_valid = True
+                    tail_anchor = b""
+                    _norm_digest = hashlib.sha256()
+                    _norm_line_count = 0
+                    _norm_valid = True
                     prev_id = cur_id
                     was_missing = False
+                    pending_shrink_since = None
+
+                def _try_preserve_prefix(allow_norm: bool) -> bool:
+                    """Attempt raw SHA-256 match, then normalized-line match. Returns True if prefix preserved."""
+                    nonlocal offset, partial_bytes, _digest, _digest_valid, tail_anchor
+                    nonlocal prev_id, was_missing, pending_shrink_since
+                    if offset == 0:
+                        prev_id = cur_id
+                        was_missing = False
+                        pending_shrink_since = None
+                        return True
+                    if _digest_valid and cur_size >= offset:
+                        new_digest = _compute_prefix_digest(bf, offset)
+                        if new_digest is not None and new_digest == _digest.digest():
+                            prev_id = cur_id
+                            was_missing = False
+                            pending_shrink_since = None
+                            return True
+                    if allow_norm and _norm_valid and _norm_line_count > 0:
+                        matched, new_offset, new_raw_hasher, new_tail = _match_normalized_prefix(
+                            bf, _norm_line_count, _norm_digest.digest()
+                        )
+                        if matched:
+                            offset = new_offset
+                            partial_bytes = b""
+                            _digest = new_raw_hasher
+                            _digest_valid = True
+                            tail_anchor = new_tail
+                            prev_id = cur_id
+                            was_missing = False
+                            pending_shrink_since = None
+                            return True
+                    return False
+
+                # 1. Shrink detection (with brief grace for editor truncate-and-rewrite saves).
+                if cur_size < offset:
+                    # Check immediately if normalized lines already match (e.g., CRLF -> LF conversion).
+                    if cur_size > 0 and _norm_valid and _norm_line_count > 0 and _try_preserve_prefix(allow_norm=True):
+                        pass
+                    else:
+                        now_mono = time.monotonic()
+                        if pending_shrink_since is None:
+                            pending_shrink_since = now_mono
+                        if (now_mono - pending_shrink_since) < _TRUNCATE_GRACE_SEC:
+                            # Wait briefly before resetting offset in case an editor is mid-rewrite.
+                            pass
+                        else:
+                            _reset_to_start()
 
                 # 2. Replacement / deletion-recreation detection.
                 elif cur_id != prev_id or was_missing:
-                    prefix_matches = False
-                    if offset == 0:
-                        prefix_matches = True
-                    elif _digest_valid and cur_size >= offset:
-                        new_digest = _compute_prefix_digest(bf, offset)
-                        if new_digest is not None and new_digest == _digest.digest():
-                            prefix_matches = True
+                    pending_shrink_since = None
+                    if not _try_preserve_prefix(allow_norm=True):
+                        _reset_to_start()
 
-                    prev_id = cur_id
-                    was_missing = False
-                    if not prefix_matches:
-                        offset = 0
-                        partial_bytes = b""
-                        _digest = hashlib.sha256()
-                        _digest_valid = True
-
-                # 3. Same-inode rewrite detection for smaller offsets (e.g., "w" mode).
-                elif cur_size > offset and offset > 0 and offset <= 65536 and _digest_valid:
-                    new_digest = _compute_prefix_digest(bf, offset)
-                    if new_digest is not None and new_digest != _digest.digest():
-                        offset = 0
-                        partial_bytes = b""
-                        _digest = hashlib.sha256()
-                        _digest_valid = True
+                # 3. Same-inode in-place rewrite detection (via O(1) tail anchor or <=64KB digest).
+                elif cur_size >= offset and offset > 0:
+                    pending_shrink_since = None
+                    anchor_ok = _check_tail_anchor(bf, offset, tail_anchor)
+                    if not anchor_ok or (cur_size > offset and offset <= 65536 and _digest_valid):
+                        if not anchor_ok:
+                            if not _try_preserve_prefix(allow_norm=True):
+                                _reset_to_start()
+                        elif not _try_preserve_prefix(allow_norm=True):
+                            _reset_to_start()
+                else:
+                    pending_shrink_since = None
 
                 # 4. Read newly appended bytes up to batch limit, then release handle.
-                if cur_size > offset:
+                if pending_shrink_since is None and cur_size > offset:
                     bf.seek(offset)
                     sim_partial = partial_bytes
                     while len(pending_actions) < READ_BATCH_LIMIT and not stop_event.is_set():
@@ -349,29 +620,37 @@ def worker_thread(
 
                         end_pos = bf.tell()
                         if is_oversized:
+                            # Discard partial buffer and report oversized line straight to E2 quarantine.
                             sim_partial = b""
                             pending_actions.append(("oversized", b"", end_pos))
                         elif raw_line.endswith(b"\n"):
+                            # Terminating newline arrived: combine any buffered partial prefix + new chunk.
                             full_bytes = sim_partial + raw_line
                             sim_partial = b""
                             pending_actions.append(("line", raw_line, end_pos, full_bytes))
                         else:
+                            # Incomplete line (no `\n` yet): buffer bytes and wait for next write.
                             sim_partial += raw_line
                             pending_actions.append(("partial", raw_line, end_pos, sim_partial))
 
                     if len(pending_actions) >= READ_BATCH_LIMIT:
                         hit_eof = False
 
-        except FileNotFoundError:
+            _set_watcher_state(source_name, "ACTIVE", None, file_path=file_path)
+
+        except FileNotFoundError as exc:
             was_missing = True
+            _set_watcher_state(source_name, "ERROR", str(exc), file_path=file_path)
             stop_event.wait(0.1)
             continue
-        except OSError:
+        except OSError as exc:
             # Handles Windows sharing violations (WinError 32), access denied during
             # atomic replacement (WinError 5), and other transient I/O errors safely.
+            _set_watcher_state(source_name, "ERROR", str(exc), file_path=file_path)
             stop_event.wait(0.1)
             continue
         except Exception as exc:
+            _set_watcher_state(source_name, "ERROR", str(exc), file_path=file_path)
             print(f"[worker_thread] Watcher '{source_name}' unexpected error on '{file_path}': {exc}")
             stop_event.wait(0.1)
             continue
@@ -387,9 +666,13 @@ def worker_thread(
                 partial_bytes = b""
                 offset = end_pos
                 _digest_valid = False
+                _norm_valid = False
             elif kind == "line":
                 _, raw_chunk, end_pos, full_bytes = action
                 clean_line = full_bytes.decode("utf-8", errors="replace").rstrip("\r\n")
+                # Backpressure loop: if `log_queue` is full (10,000 items), wait briefly
+                # and retry until either space frees up or `stop_event` requests shutdown.
+                # Only update `offset` and digests AFTER `put()` succeeds so no line is lost.
                 while not stop_event.is_set():
                     try:
                         log_queue.put((source_name, clean_line), timeout=0.2)
@@ -401,12 +684,19 @@ def worker_thread(
                     return
                 partial_bytes = b""
                 offset = end_pos
+                tail_anchor = (tail_anchor + raw_chunk)[-256:]
                 if _digest_valid:
                     _digest.update(raw_chunk)
+                if _norm_valid:
+                    _norm_digest.update(
+                        _normalize_line_for_hash(full_bytes, is_first_line=(_norm_line_count == 0))
+                    )
+                    _norm_line_count += 1
             elif kind == "partial":
                 _, raw_chunk, end_pos, new_partial = action
                 partial_bytes = new_partial
                 offset = end_pos
+                tail_anchor = (tail_anchor + raw_chunk)[-256:]
                 if _digest_valid:
                     _digest.update(raw_chunk)
 
@@ -414,54 +704,117 @@ def worker_thread(
             stop_event.wait(0.1)
 
 
-def start_watcher(source_name: str, file_path: str) -> threading.Thread:
+def start_watcher_entry(source_name: str, file_path: str) -> Dict[str, Any]:
     """
-    Spawn a dedicated daemon thread that continuously tails file_path for source_name.
-    Re-uses existing thread if source_name is already active.
-    """
-    ready_event = threading.Event()
-    with _watchers_lock:
-        if source_name in _active_watchers:
-            t, stop_event, existing_path = _active_watchers[source_name]
-            if t.is_alive():
-                print(f"[start_watcher] Watcher for '{source_name}' already active.")
-                return t
+    Spawn a dedicated daemon thread for `(source_name, file_path)` if not already active.
+    Returns metadata including `thread`, `watcher_id`, and `already_running`.
 
+    How duplicate prevention & synchronization work:
+    - Key is `(source_name, normalized_abspath)` so two different files with the same
+      source (e.g., two `"hdfs"` files) run independently, while starting the same
+      `(source, file)` twice returns `already_running=True` without spawning a 2nd thread.
+    - Waits on `ready_event` (up to 2s) so the initial EOF offset scan finishes before
+      returning to the caller (prevents race conditions if caller writes immediately).
+    """
+    global _watcher_seq
+    norm_path = _normalize_watcher_path(file_path)
+    key = (source_name, norm_path)
+    watcher_id = _make_watcher_id(source_name, file_path)
+    ready_event = threading.Event()
+
+    with _watchers_lock:
+        existing = _watchers.get(key)
+        if existing and existing["thread"].is_alive():
+            print(f"[start_watcher] Watcher '{watcher_id}' already active.")
+            return {
+                "thread": existing["thread"],
+                "watcher_id": existing["watcher_id"],
+                "source": source_name,
+                "file_path": existing["file_path"],
+                "already_running": True,
+            }
+
+        _watcher_seq += 1
         stop_event = threading.Event()
         t = threading.Thread(
             target=worker_thread,
             args=(source_name, file_path, stop_event, ready_event),
-            name=f"tailer-{source_name}",
+            name=f"tailer-{source_name}-{_watcher_seq}",
             daemon=True,
         )
-        _active_watchers[source_name] = (t, stop_event, file_path)
+        _watchers[key] = {
+            "watcher_id": watcher_id,
+            "source": source_name,
+            "file_path": file_path,
+            "norm_path": norm_path,
+            "thread": t,
+            "stop_event": stop_event,
+            "status": "ACTIVE",
+            "last_error": None,
+        }
+        _sync_active_watchers_view_locked()
         t.start()
 
     ready_event.wait(timeout=2.0)
-    return t
+    return {
+        "thread": t,
+        "watcher_id": watcher_id,
+        "source": source_name,
+        "file_path": file_path,
+        "already_running": False,
+    }
 
 
-def stop_watcher(source_name: str) -> bool:
-    """Stop an active tailer thread gracefully and wait for clean exit."""
-    thread_to_join = None
+def start_watcher(source_name: str, file_path: str) -> threading.Thread:
+    """
+    Spawn a dedicated daemon thread that continuously tails file_path for source_name.
+    Re-uses existing thread only if the same `(source_name, file_path)` is already active.
+    """
+    return start_watcher_entry(source_name, file_path)["thread"]
+
+
+def stop_watcher(source_name: str, file_path: Optional[str] = None) -> bool:
+    """Stop matching watcher thread(s) gracefully and wait for clean exit.
+
+    - If `file_path` is provided: stops ONLY that `(source_name, file_path)` watcher
+      so other files under the same `source_name` continue tailing uninterrupted.
+    - If `file_path` is None: stops all active watchers matching `source_name`.
+    - Sets `stop_event` under lock and joins the thread outside the lock to prevent deadlocks.
+    """
+    threads_to_join = []
+    norm_path = _normalize_watcher_path(file_path) if file_path else None
+
     with _watchers_lock:
-        if source_name in _active_watchers:
-            t, stop_event, _ = _active_watchers[source_name]
-            stop_event.set()
-            del _active_watchers[source_name]
-            thread_to_join = t
-    if thread_to_join is not None and thread_to_join is not threading.current_thread():
-        thread_to_join.join(timeout=2.0)
-    return thread_to_join is not None
+        if norm_path is not None:
+            key = (source_name, norm_path)
+            entry = _watchers.pop(key, None)
+            if entry is not None:
+                entry["stop_event"].set()
+                threads_to_join.append(entry["thread"])
+        else:
+            matching_keys = [k for k in _watchers if k[0] == source_name]
+            for key in matching_keys:
+                entry = _watchers.pop(key)
+                entry["stop_event"].set()
+                threads_to_join.append(entry["thread"])
+        if threads_to_join:
+            _sync_active_watchers_view_locked()
+
+    current = threading.current_thread()
+    for thread in threads_to_join:
+        if thread is not current:
+            thread.join(timeout=2.0)
+    return len(threads_to_join) > 0
 
 
 def stop_all_watchers():
     """Stop all running watcher threads and wait for clean exit."""
     threads_to_join = []
     with _watchers_lock:
-        for _, (thread, stop_event, _) in list(_active_watchers.items()):
-            stop_event.set()
-            threads_to_join.append(thread)
+        for entry in list(_watchers.values()):
+            entry["stop_event"].set()
+            threads_to_join.append(entry["thread"])
+        _watchers.clear()
         _active_watchers.clear()
     current = threading.current_thread()
     for thread in threads_to_join:
@@ -506,7 +859,14 @@ def ingest_file_stream(source_name: str, file_stream_or_bytes: Union[bytes, io.B
 
 
 def _ingest_zip_container(source_name: str, stream: Any, filename: str = "") -> Dict[str, Any]:
-    """Extract and enqueue log members from a ZIP container. Quarantines invalid archives."""
+    """Extract and enqueue log members from a ZIP container. Quarantines invalid archives.
+
+    Security & Resource Guardrails:
+    - Corrupt ZIPs are forwarded to `parser.parse_line()` so E3 VAULT records them in `rejected_lines`.
+    - Every archive member path is validated by `is_safe_zip_path()` BEFORE opening (prevents Zip-Slip).
+    - Member count (>100) and total uncompressed size (>100 MB) caps prevent Zip Bomb DoS.
+    - Never extracts files to disk; streams entries directly in memory into `log_queue`.
+    """
     try:
         if not zipfile.is_zipfile(stream):
             # Probe failed — invalid or corrupt ZIP
